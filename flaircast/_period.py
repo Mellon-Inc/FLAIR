@@ -57,6 +57,16 @@ def _select_period(
 
     T_max = min(n, _MAX_COMPLETE * min(candidates))
     y_sel = y[-T_max:]
+    # Candidates are scored on different sample sizes ``T = n_c · P``, so
+    # the ``T · log(RSS / T)`` terms only compare fairly when the data are
+    # in scale-free units; otherwise multiplying the series by a constant
+    # shifts each candidate's BIC by a different ``T · log(a²)`` and can
+    # change the selected period.
+    # A constant series has a std of rounding noise, not 0; dividing by it
+    # would blow that noise up to unit variance and let it look periodic.
+    sd = float(np.std(y_sel))
+    if sd > 1e-12 * float(np.max(np.abs(y_sel))):
+        y_sel = y_sel / sd
 
     # P=1 null: mean + noise, 1 parameter.
     rss_null = float(np.var(y_sel) * T_max)
