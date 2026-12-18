@@ -119,9 +119,10 @@ def _shape_window(mat: NDArray[np.floating], n_complete: int) -> int:
     (``D`` levels off) ``B`` keeps falling and long windows win.
 
     Cycles whose total is not positive are dropped before the proportions
-    are formed.  The variogram is read up to ``_PHASE_NOISE_K`` cycles,
-    the same recent window the phase-noise residuals use.  With fewer than
-    three usable cycles ``_SHAPE_K`` is kept.
+    are formed.  ``D_h`` averages pairs over the whole folded history, and
+    lags (hence ``K``) go up to ``_PHASE_NOISE_K`` cycles, the window the
+    phase-noise residuals use.  With fewer than three usable cycles
+    ``_SHAPE_K`` is kept.
     """
     totals = mat.sum(axis=0)
     ok = totals > _EPS
