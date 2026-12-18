@@ -43,8 +43,6 @@ _DIFF_TARGET = True
 # Number of recent periods used for Shape estimation.  Sensitivity
 # analysis in the paper shows < 0.2% impact for K ∈ [2, 50].
 _SHAPE_K = 2
-# Largest cycle lag used to separate Shape noise from Shape drift.
-_SHAPE_DRIFT_MAX_LAG = 10
 
 # Number of recent periods used for the phase-noise residual matrix.
 _PHASE_NOISE_K = 50
