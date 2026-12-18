@@ -3,7 +3,7 @@
 Hosts the two Shape stages of the FLAIR pipeline:
 
 - `_estimate_shape` — Shape₁ as a single frozen vector, the average of
-  within-period proportions from the last ``_SHAPE_K`` periods.  An
+  within-period proportions from the last ``K`` periods (`_shape_window`).  An
   earlier version conditioned on a secondary period context via
   Dirichlet-Multinomial smoothing; the 97-configuration ablation
   showed this refinement is marginally harmful (−0.4 % relMASE,
@@ -26,7 +26,13 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
-from ._constants import _EPS, _EPS_LOG, _EPS_SHAPE, _SHAPE_K
+from ._constants import (
+    _EPS,
+    _EPS_LOG,
+    _EPS_SHAPE,
+    _PHASE_NOISE_K,
+    _SHAPE_K,
+)
 
 
 def _compute_shape2(
@@ -83,6 +89,61 @@ def _compute_shape2(
     return np.asarray(S2, dtype=np.float64)
 
 
+def _shape_variogram(p: NDArray[np.floating], max_lag: int) -> NDArray[np.floating]:
+    """Variogram ``D_h = mean_c ‖p_c − p_{c−h}‖²`` for ``h = 1 .. max_lag``.
+
+    ``p`` holds one proportion vector per column (cycle), oldest first.
+    """
+    return np.array(
+        [
+            float(np.mean(np.sum((p[:, h:] - p[:, :-h]) ** 2, axis=0)))
+            for h in range(1, max_lag + 1)
+        ]
+    )
+
+
+def _shape_window(mat: NDArray[np.floating], n_complete: int) -> int:
+    """Number of recent cycles ``K`` to average for the frozen Shape.
+
+    Write each cycle's proportions as ``p_c = s_c + e_c``: a Shape ``s_c``
+    with stationary increments plus independent noise.  The mean of the
+    last ``K`` cycles then misses the next observed cycle by
+
+        ``B(K) = (1/K) Σ_{k=1..K} D_k − (1/K²) Σ_{d=1..K−1} (K − d) D_d``,
+
+    which depends only on the observed variogram ``D`` (`_shape_variogram`),
+    so neither the noise level nor a model of the drift has to be
+    estimated.  ``K`` is the smallest minimiser of ``B``.  When the Shape
+    drifts as a random walk (``D`` linear in ``h``) this is
+    ``K* = sqrt(3 v_e / v_d + 1/2)``; when Shape changes do not persist
+    (``D`` levels off) ``B`` keeps falling and long windows win.
+
+    Cycles whose total is not positive are dropped before the proportions
+    are formed.  ``D_h`` averages pairs over the whole folded history, and
+    lags (hence ``K``) go up to ``_PHASE_NOISE_K`` cycles, the window the
+    phase-noise residuals use.  With fewer than three usable cycles
+    ``_SHAPE_K`` is kept.
+    """
+    totals = mat.sum(axis=0)
+    ok = totals > _EPS
+    n_ok = int(ok.sum())
+    if n_complete < 3 or n_ok < 3:
+        return min(_SHAPE_K, n_complete)
+    p = mat[:, ok] / totals[ok]
+    D = _shape_variogram(p, min(n_ok - 1, _PHASE_NOISE_K))
+    return min(_window_from_variogram(D), n_complete)
+
+
+def _window_from_variogram(D: NDArray[np.floating]) -> int:
+    """Smallest ``argmin_K B(K)`` for ``K = 1 .. len(D)`` (see `_shape_window`)."""
+    Ks = np.arange(1, len(D) + 1, dtype=float)
+    # Σ_{d<K} (K − d) D_d = K · Σ_{d<K} D_d − Σ_{d<K} d · D_d
+    cD = np.concatenate([[0.0], np.cumsum(D)[:-1]])
+    cdD = np.concatenate([[0.0], np.cumsum(Ks * D)[:-1]])
+    B = np.cumsum(D) / Ks - (Ks * cD - cdD) / Ks**2
+    return int(np.argmin(B)) + 1
+
+
 def _estimate_shape(
     mat: NDArray[np.floating],
     n_complete: int,
@@ -118,7 +179,7 @@ def _estimate_shape(
     m : int
         Number of period blocks the forecast horizon spans.
     """
-    K = min(_SHAPE_K, n_complete)
+    K = _shape_window(mat, n_complete)
     recent = mat[:, -K:]
     totals = recent.sum(axis=0, keepdims=True)
     S_global = np.where(totals > _EPS, recent / totals, 1.0 / P).mean(axis=1)

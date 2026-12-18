@@ -40,8 +40,8 @@ _MAX_COMPLETE = 500
 # directly (stationary prior).  See `_forecast._build_level_design`.
 _DIFF_TARGET = True
 
-# Number of recent periods used for Shape estimation.  Sensitivity
-# analysis in the paper shows < 0.2% impact for K ∈ [2, 50].
+# Shape window for series with fewer than three usable cycles, where the
+# variogram cannot be read; otherwise ``_shape._shape_window`` picks K.
 _SHAPE_K = 2
 
 # Number of recent periods used for the phase-noise residual matrix.
