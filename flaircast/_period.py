@@ -59,12 +59,20 @@ def _spectral_candidates(y: NDArray[np.floating], k: int = _N_SPECTRAL_CANDIDATE
     if len(power) < 3:
         return []
     inner = np.arange(1, len(power) - 1)
+    # Many series are red (trends, random-walk levels), so a white-noise
+    # reference lets low-frequency wander pass as peaks.  Divide the
+    # periodogram by the AR(1) spectrum fitted at lag 1 (Gilman et al.,
+    # 1963) so that the test below asks whether a peak stands out from a
+    # red background rather than from a flat one.
+    r = float(np.dot(x[1:], x[:-1]) / max(float(np.dot(x, x)), _EPS_LOG))
+    r = min(max(r, 0.0), 0.99)
+    power = power * (1.0 - 2.0 * r * np.cos(2.0 * np.pi * freqs) + r * r) / (1.0 - r * r)
     is_peak = (power[inner] > power[inner - 1]) & (power[inner] >= power[inner + 1])
-    # Under white noise the periodogram ordinates are i.i.d. exponential,
-    # so a peak is kept only if it exceeds the level that any of the
-    # ``M`` ordinates would reach with probability 5 % (Bonferroni).  The
-    # noise mean is estimated as median / ln 2, which a few strong peaks
-    # do not inflate.
+    # Relative to that reference the periodogram ordinates are roughly
+    # i.i.d. exponential, so a peak is kept only if it exceeds the level
+    # that any of the ``M`` ordinates would reach with probability 5 %
+    # (Bonferroni).  The noise mean is estimated as median / ln 2, which a
+    # few strong peaks do not inflate.
     m_ord = len(inner)
     noise_mean = float(np.median(power[inner])) / np.log(2.0)
     threshold = noise_mean * np.log(m_ord / _SPECTRAL_ALPHA)
