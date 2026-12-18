@@ -30,7 +30,13 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import svdvals
 
-from ._constants import _EPS_LOG, _MAX_COMPLETE, _MIN_COMPLETE, _N_SPECTRAL_CANDIDATES
+from ._constants import (
+    _EPS_LOG,
+    _MAX_COMPLETE,
+    _MIN_COMPLETE,
+    _N_SPECTRAL_CANDIDATES,
+    _SPECTRAL_ALPHA,
+)
 from ._frequency import _get_period, _get_periods
 
 
@@ -54,6 +60,15 @@ def _spectral_candidates(y: NDArray[np.floating], k: int = _N_SPECTRAL_CANDIDATE
         return []
     inner = np.arange(1, len(power) - 1)
     is_peak = (power[inner] > power[inner - 1]) & (power[inner] >= power[inner + 1])
+    # Under white noise the periodogram ordinates are i.i.d. exponential,
+    # so a peak is kept only if it exceeds the level that any of the
+    # ``M`` ordinates would reach with probability 5 % (Bonferroni).  The
+    # noise mean is estimated as median / ln 2, which a few strong peaks
+    # do not inflate.
+    m_ord = len(inner)
+    noise_mean = float(np.median(power[inner])) / np.log(2.0)
+    threshold = noise_mean * np.log(m_ord / _SPECTRAL_ALPHA)
+    is_peak &= power[inner] > threshold
     peaks = inner[is_peak]
     out: list[int] = []
     for i in peaks[np.argsort(power[peaks])[::-1]]:
@@ -87,7 +102,15 @@ def _select_period(
     period = _get_period(freq)
     cal = _get_periods(freq)
     calendar = [p for p in cal if p >= 2 and n // p >= _MIN_COMPLETE] if cal else []
-    candidates = sorted(set(calendar) | set(_spectral_candidates(y)))
+    # A spectral period that divides or is a multiple of a calendar period
+    # describes the same cycle (a harmonic, or several cycles folded
+    # together), which the calendar candidate and Shape₂ already cover.
+    spectral = [
+        p
+        for p in _spectral_candidates(y)
+        if not any(p % c == 0 or c % p == 0 for c in calendar)
+    ]
+    candidates = sorted(set(calendar) | set(spectral))
     if not candidates:
         if max(period, 1) >= 2 and n // max(period, 1) >= _MIN_COMPLETE:
             candidates = [max(period, 1)]
