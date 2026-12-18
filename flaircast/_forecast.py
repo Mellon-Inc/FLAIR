@@ -38,6 +38,7 @@ from ._constants import (
     _EPS,
     _EPS_BOXCOX,
     _EPS_SHAPE,
+    _GRAM_MIN_REL,
     _LEVEL_NOISE_MODE,
     _MAX_COMPLETE,
     _MIN_COMPLETE,
@@ -211,13 +212,41 @@ def _rank1_shift(
         k = max(_SHIFT_P1 * scale - y_min, 0.0)
         return y + k, k, None, 0
     base = y[-(nc * P) :].reshape(nc, P).T
-    best = (np.inf, 0.0, None)
+    # The rank-one residual is ``‖A‖_F² − σ₁²`` with ``A = base + k``.  Both
+    # follow from the Gram matrix on the smaller side, which is quadratic
+    # in ``k``, so one product serves every candidate shift.
+    # The product is formed after the smallest shift, so its entries are of
+    # the order of the series' spread and not of its (possibly huge) offset.
+    k0 = shifts[0]
+    side = base + k0 if nc >= P else (base + k0).T
+    m = side.shape[1]
+    gram0 = side @ side.T
+    r = side.sum(axis=1)
+    ones = np.ones(len(r))
+    cross = np.outer(r, ones) + np.outer(ones, r)
+    best_rss, best_k, best_eig = np.inf, 0.0, np.zeros(0)
+    min_rel = np.inf
     for k in shifts:
-        sv = svdvals(base + k)
-        rss1 = float(np.sum(sv[1:] ** 2))
-        if rss1 < best[0] * (1 - 1e-9):
-            best = (rss1, k, sv)
-    _, k, sv = best
+        d = k - k0
+        gram = gram0 + d * cross + (d * d * m) * np.outer(ones, ones)
+        eig = np.linalg.eigvalsh(gram)
+        trace = float(np.trace(gram))
+        rss1 = max(trace - float(eig[-1]), 0.0)
+        min_rel = min(min_rel, rss1 / trace if trace > 0 else 0.0)
+        if rss1 < best_rss * (1 - 1e-9):
+            best_rss, best_k, best_eig = rss1, k, eig
+    if min_rel < _GRAM_MIN_REL:
+        # The Gram matrix squares the data, so a residual below about
+        # ``sqrt(eps)`` of the total energy is rounding noise there (e.g. a
+        # large offset with a small seasonal signal).  Score with the SVD.
+        best_rss = np.inf
+        for k in shifts:
+            s = svdvals(base + k)
+            rss1 = float(np.sum(s[1:] ** 2))
+            if rss1 < best_rss * (1 - 1e-9):
+                best_rss, best_k, best_eig = rss1, k, (s**2)[::-1]
+    k = best_k
+    sv = np.sqrt(np.clip(best_eig[::-1], 0.0, None))
     return y + k, k, sv, nc
 
 
