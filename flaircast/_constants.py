@@ -32,6 +32,12 @@ _MIN_POSITIVE_FOR_BC = 10
 # Minimum number of complete periods required for the non-degenerate
 # `Level × Shape` decomposition; below this FLAIR falls back to `P = 1`.
 _MIN_COMPLETE = 3
+# Number of periodogram peaks added to the calendar candidates in
+# `_period._select_period`.  BIC still chooses among all candidates, so a
+# larger value only costs SVDs; 3 covers a fundamental and two harmonics.
+_N_SPECTRAL_CANDIDATES = 3
+# Family-wise false-alarm rate for calling a periodogram peak a candidate.
+_SPECTRAL_ALPHA = 0.05
 # Cap on complete periods (memory and speed guard).
 _MAX_COMPLETE = 500
 
