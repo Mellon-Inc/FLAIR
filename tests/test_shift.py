@@ -53,3 +53,20 @@ def test_shift_follows_the_final_period(monkeypatch) -> None:  # type: ignore[no
     s = fc.forecast(y, 24, "H", n_samples=50, seed=0)
     assert seen == [1]
     assert np.isfinite(s).all()
+
+
+def test_large_negative_offset_matches_svd_choice() -> None:
+    # Entries near 1e8 square to 1e16 in the Gram matrix, which swamps a
+    # residual of order 1e3; the shift must still match the SVD-based choice.
+    from scipy.linalg import svdvals
+
+    t, e = _daily(60, 0)
+    y = -1e8 + 30 * np.sin(2 * np.pi * t / 24) + e
+    _, k, _, nc = _rank1_shift(y, 24)
+    base = y[-(nc * 24) :].reshape(nc, 24).T
+    scale, y_min = float(np.std(y)), float(np.min(y))
+    from flaircast._constants import _SHIFT_GRID
+
+    cands = sorted({max(c * scale - y_min, 0.0) for c in _SHIFT_GRID})
+    rss = [float(np.sum(svdvals(base + kk)[1:] ** 2)) for kk in cands]
+    assert k == cands[int(np.argmin(rss))]
