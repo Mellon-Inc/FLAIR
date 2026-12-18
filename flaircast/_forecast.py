@@ -14,17 +14,17 @@ Algorithm 1 in the paper:
 
     1. ``_validate_inputs``           — type / shape / value checks
     2. ``_validate_and_clean_exog``   — exog shape checks + NaN impute
-    3. ``_rank1_shift``               — location shift where Level × Shape fits best
+    3. ``_select_period``             — MDL period selection on the unshifted series
+       ``_rank1_shift``               — location shift where Level × Shape fits best
     4. ``_degenerate_p1_fallback``    — short-series Gaussian fallback
-    5. ``_truncate_to_max_complete``  — cap on memory / runtime
-    6. ``_aggregate_exog_to_level``   — period-mean aggregation of X
-    7. ``_apply_shape2_deseason``     — Shape₂ deseasonalization of L
-    8. ``_build_level_design``        — Ridge feature matrix construction
-    9. ``_compute_damped_trend``      — LSR1 boundary extrapolation
-    10. ``_compute_lwcp_leverages``   — per-horizon test-point leverage
-    11. ``_sample_level_paths``       — Student-t noise + recursive paths
-    12. ``_phase_noise_sample``       — SVD residual column sampling
-    13. ``_assemble_and_calibrate``   — L × S × (1+ε) + clip + shrinkage
+    5. ``_aggregate_exog_to_level``   — period-mean aggregation of X
+    6. ``_apply_shape2_deseason``     — Shape₂ deseasonalization of L
+    7. ``_build_level_design``        — Ridge feature matrix construction
+    8. ``_compute_damped_trend``      — LSR1 boundary extrapolation
+    9. ``_compute_lwcp_leverages``    — per-horizon test-point leverage
+    10. ``_sample_level_paths``       — Student-t noise + recursive paths
+    11. ``_phase_noise_sample``       — SVD residual column sampling
+    12. ``_assemble_and_calibrate``   — L × S × (1+ε) + clip + shrinkage
 """
 
 from __future__ import annotations
@@ -192,7 +192,8 @@ def _rank1_shift(
     ``max(c · std(y) − min(y), 0)`` for ``c`` in ``_SHIFT_GRID`` as the
     one with the smallest rank-one residual; ties go to the smallest
     shift.  Every candidate scales with the data, so the chosen shift
-    for ``a · y`` is ``a`` times the shift for ``y``.
+    for ``a · y`` is ``a`` times the shift for ``y`` (except for a
+    constant series, whose scale falls back to ``max(|mean|, 1)``).
 
     Without a folded matrix (``P = 1`` or fewer than ``_MIN_COMPLETE``
     cycles) the shift is ``max(_SHIFT_P1 · std(y) − min(y), 0)``.
@@ -748,13 +749,6 @@ def forecast(
     n = len(y_int)
     P, secondary, period, _cal, svd_s, nc_svd = _select_period(y_int, n, freq)
 
-    # 2b. Location shift: the one under which the folded matrix is closest
-    #     to rank one, i.e. where ``Level x Shape`` holds best.  A truly
-    #     multiplicative series keeps a shift near zero; an additive
-    #     seasonal pattern prefers a large shift (the additive limit).
-    y, y_shift, s_new, nc_new = _rank1_shift(y_int, P)
-    if s_new is not None:
-        svd_s, nc_svd = s_new, nc_new
     n_complete = n // P
     if n_complete < _MIN_COMPLETE:
         if P > 1:
@@ -763,6 +757,7 @@ def forecast(
             n_complete = n
             svd_s = np.zeros(1)  # invalidate stale SVD from discarded P
         if n_complete < _MIN_COMPLETE:
+            y, y_shift, _, _ = _rank1_shift(y_int, 1)
             return _degenerate_p1_fallback(y, horizon, n_samples, n, y_shift, rng)
 
     # 3a. Dynamic Ridge DoF guard.  The Level Ridge LOOCV is stable when
@@ -783,6 +778,16 @@ def forecast(
             n_complete = n
             svd_s = np.zeros(1)  # invalidate stale SVD from discarded P
 
+    # 3b. Location shift for the final P: the one under which the folded
+    #     matrix is closest to rank one, i.e. where ``Level x Shape`` holds
+    #     best.  A truly multiplicative series keeps a shift near zero; an
+    #     additive seasonal pattern prefers a large shift (the additive
+    #     limit).  Its SVD replaces the one from period selection, which was
+    #     computed on the unshifted, standardised window.
+    y, y_shift, s_new, nc_new = _rank1_shift(y_int, P)
+    if s_new is not None:
+        svd_s, nc_svd = s_new, nc_new
+
     # 4. Cap to MAX_COMPLETE periods (memory / runtime guard)
     if n_complete > _MAX_COMPLETE:
         y = y[-(_MAX_COMPLETE * P) :]
@@ -798,7 +803,7 @@ def forecast(
     L = mat.sum(axis=0)
 
     # 5a. Gavish-Donoho 2014 optimal Frobenius shrinkage of the rank-1
-    #     singular value, reusing the SVD that BIC period selection
+    #     singular value, reusing the SVD that the shift selection
     #     already computed ("One SVD" principle).  L is collinear with
     #     σ₁v₁, so the scalar shrinkage factor applies directly.
     #     L_raw is kept for phase-noise residuals (Finding 3: using the

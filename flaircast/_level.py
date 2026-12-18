@@ -200,8 +200,8 @@ def _optshrink_factor(svd_s: NDArray[np.floating], P: int, n_complete: int) -> f
 
     Returns ``c ∈ (0, 1]`` such that ``L * c`` is the minimax-optimal
     rank-1 Level under the spiked rectangular model.  The singular
-    values ``svd_s`` come from ``_select_period``'s BIC SVD — no
-    additional matrix decomposition ("One SVD" principle).
+    values ``svd_s`` come from ``_rank1_shift``'s SVD of the shifted
+    folded matrix — no additional matrix decomposition ("One SVD" principle).
 
     Falls back to ``1.0`` when the spectrum is degenerate or the top
     singular value is subcritical.

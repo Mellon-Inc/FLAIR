@@ -33,3 +33,23 @@ def test_shift_scales_with_the_data() -> None:
     for a in (1e-3, 1e3):
         _, ka, _, _ = _rank1_shift(a * y, 24)
         assert np.isclose(ka, a * k, rtol=1e-9)
+
+
+def test_shift_follows_the_final_period(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    # Three days of hourly data: P=24 is selected, then the Ridge DoF guard
+    # drops it to P=1, so the shift must be chosen for P=1.
+    import flaircast._forecast as fc
+
+    seen: list[int] = []
+    real = fc._rank1_shift
+
+    def spy(y, P):  # type: ignore[no-untyped-def]
+        seen.append(P)
+        return real(y, P)
+
+    monkeypatch.setattr(fc, "_rank1_shift", spy)
+    t, e = _daily(3, 4)
+    y = 50 + 30 * np.sin(2 * np.pi * t / 24) + e
+    s = fc.forecast(y, 24, "H", n_samples=50, seed=0)
+    assert seen == [1]
+    assert np.isfinite(s).all()
