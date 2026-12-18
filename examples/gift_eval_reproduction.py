@@ -18,7 +18,7 @@ Output:
       * MASE_gm / CRPS_gm : geometric mean of raw per-config metrics
       * relMASE / relCRPS : geometric mean of (model_metric / SN_metric),
         using the Seasonal Naive baseline fetched from the gift-eval
-        repo (results/seasonal_naive/all_results.csv).
+        repo (results/Seasonal_Naive/all_results.csv).
 
 Expected results (flaircast v0.6.0, N_SAMPLES=200):
     relMASE = 0.8384, relCRPS = 0.5871
@@ -251,7 +251,7 @@ def main():
         # relMASE/relCRPS = geometric mean of per-config (model_metric / sn_metric).
         SN_URL = (
             "https://raw.githubusercontent.com/SalesforceAIResearch/"
-            "gift-eval/main/results/seasonal_naive/all_results.csv"
+            "gift-eval/main/results/Seasonal_Naive/all_results.csv"
         )
         try:
             sn = pd.read_csv(SN_URL)
@@ -272,7 +272,7 @@ def main():
             print(f"\n[warn] could not fetch Seasonal Naive baseline: {e}")
             print(
                 "       relMASE/relCRPS require dividing each row by "
-                "gift-eval/results/seasonal_naive/all_results.csv, "
+                "gift-eval/results/Seasonal_Naive/all_results.csv, "
                 "then taking the geometric mean."
             )
 
