@@ -14,7 +14,7 @@ Algorithm 1 in the paper:
 
     1. ``_validate_inputs``           — type / shape / value checks
     2. ``_validate_and_clean_exog``   — exog shape checks + NaN impute
-    3. ``_preprocess_y``              — y NaN interp + positivity shift
+    3. ``_rank1_shift``               — location shift where Level × Shape fits best
     4. ``_degenerate_p1_fallback``    — short-series Gaussian fallback
     5. ``_truncate_to_max_complete``  — cap on memory / runtime
     6. ``_aggregate_exog_to_level``   — period-mean aggregation of X
@@ -42,6 +42,8 @@ from ._constants import (
     _MAX_COMPLETE,
     _MIN_COMPLETE,
     _PHASE_NOISE_K,
+    _SHIFT_GRID,
+    _SHIFT_P1,
 )
 from ._level import _bc, _bc_inv, _bc_lambda, _estimate_phi, _optshrink_factor, _ridge_sa
 from ._period import _select_period
@@ -123,7 +125,7 @@ def _validate_and_clean_exog(
     NaN policy (column-wise, mirrors the y-side ``_interp_nan_1d``):
 
     - For each column of ``X_hist`` we linear-interpolate over the
-      column index axis (matching ``_preprocess_y``).
+      column index axis (matching the y-side interpolation).
     - For each column of ``X_future`` we likewise interpolate when the
       column has at least one valid value, but if the entire future
       column is NaN we forward-fill with the *last valid X_hist value*
@@ -178,13 +180,26 @@ def _validate_and_clean_exog(
 # ── y preprocessing ────────────────────────────────────────────────────
 
 
-_SHIFT_GRID = (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0)
-
-
 def _rank1_shift(
     y: NDArray[np.floating], P: int
 ) -> tuple[NDArray[np.floating], float, NDArray[np.floating] | None, int]:
-    """Choose the location shift that makes the folded matrix most rank one."""
+    """Choose the location shift under which ``Level × Shape`` fits best.
+
+    ``Level × Shape`` says the folded ``P × n_c`` matrix is rank one.  A
+    location shift ``k`` moves the data between a multiplicative reading
+    (``k`` near 0) and an additive one (large ``k``: a rank-one fit of
+    ``L + S + k`` improves as ``k`` grows).  The shift is chosen from
+    ``max(c · std(y) − min(y), 0)`` for ``c`` in ``_SHIFT_GRID`` as the
+    one with the smallest rank-one residual; ties go to the smallest
+    shift.  Every candidate scales with the data, so the chosen shift
+    for ``a · y`` is ``a`` times the shift for ``y``.
+
+    Without a folded matrix (``P = 1`` or fewer than ``_MIN_COMPLETE``
+    cycles) the shift is ``max(_SHIFT_P1 · std(y) − min(y), 0)``.
+
+    Returns ``(y + k, k, singular values at k, n_c)``; the singular values
+    are ``None`` when no folded matrix was used.
+    """
     scale = float(np.std(y))
     if not np.isfinite(scale) or scale < _EPS:
         scale = max(abs(float(np.mean(y))), 1.0)
@@ -192,7 +207,7 @@ def _rank1_shift(
     shifts = sorted({max(c * scale - y_min, 0.0) for c in _SHIFT_GRID})
     nc = min(len(y) // P, _MAX_COMPLETE) if P > 1 else 0
     if nc < _MIN_COMPLETE:
-        k = max(0.1 * scale - y_min, 0.0)
+        k = max(_SHIFT_P1 * scale - y_min, 0.0)
         return y + k, k, None, 0
     base = y[-(nc * P) :].reshape(nc, P).T
     best = (np.inf, 0.0, None)
@@ -203,18 +218,6 @@ def _rank1_shift(
             best = (rss1, k, sv)
     _, k, sv = best
     return y + k, k, sv, nc
-
-
-def _preprocess_y(y_arr: NDArray[np.floating]) -> tuple[NDArray[np.floating], float]:
-    """Interpolate NaNs in ``y`` and apply a location shift to ensure positivity.
-
-    Returns ``(y, y_shift)`` where ``y_shift`` will be subtracted from
-    the final samples to undo the shift.  NaN handling delegates to the
-    shared ``_interp_nan_1d`` helper so y and exog use the same policy.
-    """
-    y = _interp_nan_1d(y_arr)
-    y_shift = max(1 - float(np.min(y)), 1.0)
-    return y + y_shift, y_shift
 
 
 def _degenerate_p1_fallback(

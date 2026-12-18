@@ -58,3 +58,9 @@ _LEVEL_NOISE_MODE = "bootstrap"
 _N_ALPHAS = 25
 _ALPHA_LOG_MIN = -4  # log10 of minimum Ridge alpha
 _ALPHA_LOG_MAX = 4  # log10 of maximum Ridge alpha
+
+# Location-shift candidates, in units of the series' std (``_rank1_shift``).
+# The grid spans the multiplicative (0.01) to near-additive (10) readings.
+_SHIFT_GRID = (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0)
+# Shift (in std units) when there is no folded matrix to choose by.
+_SHIFT_P1 = 0.1
