@@ -185,7 +185,12 @@ def _preprocess_y(y_arr: NDArray[np.floating]) -> tuple[NDArray[np.floating], fl
     shared ``_interp_nan_1d`` helper so y and exog use the same policy.
     """
     y = _interp_nan_1d(y_arr)
-    y_shift = max(1 - float(np.min(y)), 1.0)
+    # The shift is measured in units of the series' own spread, so that
+    # forecasting ``a·y`` returns ``a`` times the forecast of ``y``.
+    scale = float(np.std(y))
+    if not np.isfinite(scale) or scale < _EPS:
+        scale = max(abs(float(np.mean(y))), 1.0)
+    y_shift = max(scale - float(np.min(y)), 0.0)
     return y + y_shift, y_shift
 
 
@@ -716,7 +721,10 @@ def forecast(
     n = len(y)
 
     # 3. MDL period selection (with fallback to P=1 / Gaussian for very short series)
-    P, secondary, period, _cal, svd_s, nc_svd = _select_period(y, n, freq)
+    # Period selection sees the series before the positivity shift: the
+    # shift is an implementation detail of the multiplicative fit and must
+    # not decide which period the data have.
+    P, secondary, period, _cal, svd_s, nc_svd = _select_period(y - y_shift, n, freq)
     n_complete = n // P
     if n_complete < _MIN_COMPLETE:
         if P > 1:
