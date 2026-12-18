@@ -529,21 +529,14 @@ def _phase_noise_sample(
         else _EPS_BOXCOX
     )
     R = E[:, -K_r:] / np.maximum(fitted_recent, fitted_clamp)
-    # Adaptive per-phase bias correction.  The Shape is computed from the
-    # last ``_SHAPE_K = 2`` periods, so ``R[p, :]`` may carry a per-phase
-    # offset when older periods drift.  We remove the *noise* part of
-    # that offset using posterior-mean shrinkage: each phase mean is
-    # multiplied by ``se² / (mean² + se²)`` (the posterior mean under
-    # a zero-centered Gaussian prior).  Phases whose sample mean
-    # dominates their standard error are treated as signal and kept;
-    # phases whose mean is of the same order as the standard error are
-    # treated as sampling noise and pulled toward zero.
-    if K_r >= 4:
-        phase_mean = R.mean(axis=1, keepdims=True)
-        phase_var = R.var(axis=1, ddof=1, keepdims=True)
-        se_sq = phase_var / K_r
-        noise_fraction = np.clip(se_sq / (phase_mean**2 + se_sq + _EPS), 0.0, 1.0)
-        R = R - phase_mean * noise_fraction
+    # Centre each phase's residuals.  Any per-phase offset left in R is
+    # Shape information (the average Shape of the last ``K_r`` cycles
+    # minus the frozen Shape), and keeping it would let the noise layer
+    # put a ``K_r``-cycle Shape back into the forecast, undoing the choice
+    # of ``K`` in ``_estimate_shape``.  The noise layer only carries
+    # spread around the frozen Shape.
+    if K_r >= 2:
+        R = R - R.mean(axis=1, keepdims=True)
 
     step_idx = np.arange(horizon) // P
     phase_idx = np.arange(horizon) % P
