@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from scipy.linalg import svdvals
 
 from ._constants import (
     _DIFF_TARGET,
@@ -211,13 +210,24 @@ def _rank1_shift(
         k = max(_SHIFT_P1 * scale - y_min, 0.0)
         return y + k, k, None, 0
     base = y[-(nc * P) :].reshape(nc, P).T
-    best = (np.inf, 0.0, None)
+    # The rank-one residual is ``‖A‖_F² − σ₁²`` with ``A = base + k``.  Both
+    # follow from the Gram matrix on the smaller side, which is quadratic
+    # in ``k``, so one product serves every candidate shift.
+    side = base if nc >= P else base.T
+    m = side.shape[1]
+    gram0 = side @ side.T
+    r = side.sum(axis=1)
+    ones = np.ones(len(r))
+    cross = np.outer(r, ones) + np.outer(ones, r)
+    best_rss, best_k, best_eig = np.inf, 0.0, np.zeros(0)
     for k in shifts:
-        sv = svdvals(base + k)
-        rss1 = float(np.sum(sv[1:] ** 2))
-        if rss1 < best[0] * (1 - 1e-9):
-            best = (rss1, k, sv)
-    _, k, sv = best
+        gram = gram0 + k * cross + (k * k * m) * np.outer(ones, ones)
+        eig = np.linalg.eigvalsh(gram)
+        rss1 = max(float(np.trace(gram)) - float(eig[-1]), 0.0)
+        if rss1 < best_rss * (1 - 1e-9):
+            best_rss, best_k, best_eig = rss1, k, eig
+    k = best_k
+    sv = np.sqrt(np.clip(best_eig[::-1], 0.0, None))
     return y + k, k, sv, nc
 
 
