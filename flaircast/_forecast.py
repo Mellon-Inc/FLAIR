@@ -571,9 +571,10 @@ def _assemble_and_calibrate(
 
     1. Multiplicative assembly with the per-block Shape vector and the
        sampled phase noise; subtract the location shift.
-    2. Clip to the historical support: recent-window range with a hard
-       lower cap at the global observed minimum, so samples never
-       extrapolate below observed data.  The recent-window range floor
+    2. Clip to a plausible support: above, the recent-window maximum
+       plus the recent range; below, 0 for non-negative series and the
+       recent minimum minus the recent range otherwise, so a declining
+       series is not pinned at its past minimum.  The recent-window range floor
        is ``_EPS_SHAPE`` (scale-free), which pins near-constant tails to
        their historical value instead of inheriting a spurious ±1 margin.
     3. Integer snap: if the observed series is strictly integer-valued
@@ -604,8 +605,13 @@ def _assemble_and_calibrate(
     valid_all = y_arr[~np.isnan(y_arr)]
     if len(valid_rec) > 0 and len(valid_all) > 0:
         y_hi = float(np.max(valid_rec))
-        y_range = max(y_hi - float(np.min(valid_rec)), _EPS_SHAPE)
-        y_floor = float(np.min(valid_all))
+        y_lo = float(np.min(valid_rec))
+        y_range = max(y_hi - y_lo, _EPS_SHAPE)
+        # Non-negative series keep the physical floor at 0, not at the
+        # observed minimum: a declining series must be able to go below
+        # anything it has shown so far.  Series that already take
+        # negative values get the mirror image of the upper bound.
+        y_floor = 0.0 if float(np.min(valid_all)) >= 0.0 else y_lo - y_range
         samples = np.clip(samples, y_floor, y_hi + y_range)
 
     # Integer snap for strictly integer-valued observations (count data).
