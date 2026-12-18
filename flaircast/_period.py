@@ -39,10 +39,10 @@ def _select_period(
     The ``P = 1`` null model (mean + noise) is always evaluated as a
     baseline so that BIC can reject periodicity entirely.
 
-    BIC for ``P ≥ 2``:
-        ``T · log(RSS₁ / T) + (P + n_c − 1) · log(T)``
-    BIC for ``P = 1``:
-        ``T · log(Var(y_sel)) + log(T)``
+    BIC per observation for ``P ≥ 2`` (``T = n_c · P``):
+        ``log(RSS₁ / T) + (P + n_c − 1) · log(T) / T``
+    BIC per observation for ``P = 1``:
+        ``log(Var(y_sel)) + log(T) / T``
 
     Returns ``(P, secondary, period, cal, svd_s, nc_svd)``.
     """
@@ -58,10 +58,12 @@ def _select_period(
     T_max = min(n, _MAX_COMPLETE * min(candidates))
     y_sel = y[-T_max:]
     # Candidates are scored on different sample sizes ``T = n_c · P``, so
-    # the ``T · log(RSS / T)`` terms only compare fairly when the data are
-    # in scale-free units; otherwise multiplying the series by a constant
-    # shifts each candidate's BIC by a different ``T · log(a²)`` and can
-    # change the selected period.
+    # their BIC is compared per observation (``BIC / T``, the description
+    # length per sample), so a candidate is not scored on how many rows it
+    # happens to cover.  Per observation, a change of units shifts every
+    # candidate by the same ``log a²``, so the choice is scale-invariant
+    # even without the standardisation below; the window is still
+    # standardised so that the ``_EPS_LOG`` floor on ``RSS / T`` is unit-free.
     # A constant series has a std of rounding noise, not 0; dividing by it
     # would blow that noise up to unit variance and let it look periodic.
     sd = float(np.std(y_sel))
@@ -70,7 +72,7 @@ def _select_period(
 
     # P=1 null: mean + noise, 1 parameter.
     rss_null = float(np.var(y_sel) * T_max)
-    bic_null = T_max * np.log(max(rss_null / T_max, _EPS_LOG)) + np.log(T_max)
+    bic_null = np.log(max(rss_null / T_max, _EPS_LOG)) + np.log(T_max) / T_max
 
     best_P, best_bic = 1, bic_null
     best_svd_s = np.zeros(1)
@@ -83,7 +85,7 @@ def _select_period(
         s = svdvals(mat_c)
         rss1 = float(np.sum(s[1:] ** 2))
         T = nc * p_cand
-        bic = T * np.log(max(rss1 / T, _EPS_LOG)) + (p_cand + nc - 1) * np.log(T)
+        bic = np.log(max(rss1 / T, _EPS_LOG)) + (p_cand + nc - 1) * np.log(T) / T
         if bic < best_bic:
             best_P, best_bic = p_cand, bic
             best_svd_s = s
