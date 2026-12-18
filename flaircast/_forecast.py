@@ -361,6 +361,37 @@ def _recover_beta(
     return beta
 
 
+def _select_level_features(
+    n_train: int,
+    nb: int,
+    nf: int,
+    nf_total: int,
+    max_cp: int,
+) -> NDArray[np.bool_]:
+    """Boolean mask of the Level Ridge columns the training window supports.
+
+    Columns are dropped, one group at a time, until ``n_train ≥ 2p``:
+    the cross-period lag, then the trend, then the exogenous columns,
+    then the lag-1 term.  The intercept is always kept.  With every
+    column kept this is the full FLAIR design, so long series are
+    unaffected.
+    """
+    keep = np.ones(nf_total, dtype=bool)
+    groups: list[list[int]] = []
+    if max_cp >= 2:
+        groups.append([nb + 1])
+    if nb >= 2:
+        groups.append([1])
+    if nf_total > nf:
+        groups.append(list(range(nf, nf_total)))
+    groups.append([nb])
+    for g in groups:
+        if n_train >= 2 * int(keep.sum()):
+            break
+        keep[g] = False
+    return keep
+
+
 # ── Damped trend ───────────────────────────────────────────────────────
 
 
@@ -395,6 +426,7 @@ def _compute_lwcp_leverages(
     nf_total: int,
     max_cp: int,
     n_train: int,
+    keep: NDArray[np.bool_] | None = None,
 ) -> NDArray[np.floating]:
     """Per-horizon LWCP leverages projected through the Ridge SVD.
 
@@ -426,7 +458,7 @@ def _compute_lwcp_leverages(
         if X_future_L_std is not None:
             x_j[nf:] = X_future_L_std[j]
 
-        v = Vt_r @ x_j
+        v = Vt_r @ (x_j if keep is None else x_j[keep])
         u_test = v / np.maximum(s_r, _EPS)
         h_test[j] = float(np.sum(u_test**2 * d_avg_r))
 
@@ -451,6 +483,7 @@ def _sample_level_paths(
     n_samples: int,
     n_train: int,
     rng: np.random.RandomState,
+    n_params: int | None = None,
 ) -> tuple[NDArray[np.floating], int]:
     """Recursive Level path sampling.
 
@@ -467,7 +500,7 @@ def _sample_level_paths(
     augmented Level path array and the Student-t degrees of freedom
     used (so the caller can reuse it for post-hoc shrinkage).
     """
-    nu = max(n_train - nf, 3)  # floor at 3 for stability
+    nu = max(n_train - (nf if n_params is None else n_params), 3)  # floor at 3 for stability
 
     if _LEVEL_NOISE_MODE == "bootstrap" and len(loo_resid) >= 4:
         loo_std = max(float(np.std(loo_resid)), _EPS)
@@ -741,24 +774,6 @@ def forecast(
         if n_complete < _MIN_COMPLETE:
             return _degenerate_p1_fallback(y, horizon, n_samples, n, y_shift, rng)
 
-    # 3a. Dynamic Ridge DoF guard.  The Level Ridge LOOCV is stable when
-    #     max leverage ``h_ii ≤ 0.5``, which requires ``n_train ≥ 2p``
-    #     where ``p`` is the number of Ridge features (intercept + trend +
-    #     lag-1 + optional cross-period lag).  When the period-folded
-    #     matrix has fewer complete periods, the LOOCV residuals are
-    #     dominated by leverage and the predictive intervals blow up.
-    #     We compute the feature count from the already-known secondary
-    #     period list and fall back to P=1 if the bound is not met.
-    if P > 1:
-        _, max_cp_est = _compute_cross_periods(secondary, P, period, n_complete)
-        start_est = max(1, max_cp_est) if max_cp_est >= 2 else 1
-        nf_est = 2 + 1 + (1 if max_cp_est >= 2 else 0) + n_exog
-        if n_complete - start_est < 2 * nf_est:
-            P = 1
-            secondary = []
-            n_complete = n
-            svd_s = np.zeros(1)  # invalidate stale SVD from discarded P
-
     # 4. Cap to MAX_COMPLETE periods (memory / runtime guard)
     if n_complete > _MAX_COMPLETE:
         y = y[-(_MAX_COMPLETE * P) :]
@@ -822,8 +837,20 @@ def forecast(
         L_innov, X_L_std, n_complete, max_cp, n_train, nb, base, n_exog, start
     )
 
+    # 11a. Ridge DoF guard.  LOOCV leverages stay stable when
+    #      ``n_train ≥ 2p``.  Rather than abandoning the Shape when a
+    #      short series cannot support every Level feature, drop
+    #      features in order of how far they move the Level away from
+    #      its prior until the bound holds.  A dropped coefficient is
+    #      fixed at its prior value: the lag at the random walk
+    #      (``δ₂ = 0`` in diff mode), everything else at zero.
+    keep = _select_level_features(n_train, nb, nf, nf_total, max_cp)
+    p_eff = int(keep.sum())
+
     # 12. Single Ridge fit (LOOCV soft-average + LWCP normalization)
-    theta, loo_resid, _, Vt_r, s_r, d_avg_r = _ridge_sa(X_full, y_target)
+    theta_k, loo_resid, _, Vt_r, s_r, d_avg_r = _ridge_sa(X_full[:, keep], y_target)
+    theta = np.zeros(nf_total)
+    theta[keep] = theta_k
     beta = _recover_beta(theta, is_diff, nb)
 
     # 13. Damped-trend extrapolation coefficients
@@ -845,6 +872,7 @@ def forecast(
         nf_total,
         max_cp,
         n_train,
+        keep,
     )
 
     # 15. Stochastic Level paths (recursive Student-t innovations)
@@ -863,6 +891,7 @@ def forecast(
         n_samples,
         n_train,
         rng,
+        p_eff,
     )
 
     # 16. Inverse Box-Cox + re-seasonalize via Shape₂
