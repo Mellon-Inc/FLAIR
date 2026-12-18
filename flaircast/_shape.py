@@ -3,7 +3,7 @@
 Hosts the two Shape stages of the FLAIR pipeline:
 
 - `_estimate_shape` — Shape₁ as a single frozen vector, the average of
-  within-period proportions from the last ``_SHAPE_K`` periods.  An
+  within-period proportions from the last ``K*`` periods (`_k_star`).  An
   earlier version conditioned on a secondary period context via
   Dirichlet-Multinomial smoothing; the 97-configuration ablation
   showed this refinement is marginally harmful (−0.4 % relMASE,
@@ -26,7 +26,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
-from ._constants import _EPS, _EPS_LOG, _EPS_SHAPE, _SHAPE_K
+from ._constants import _EPS, _EPS_LOG, _EPS_SHAPE, _SHAPE_DRIFT_MAX_LAG, _SHAPE_K
 
 
 def _compute_shape2(
@@ -83,6 +83,52 @@ def _compute_shape2(
     return np.asarray(S2, dtype=np.float64)
 
 
+def _shape_noise_drift(mat: NDArray[np.floating]) -> tuple[float, float]:
+    """Per-cycle noise ``v_e`` and drift ``v_d`` of the within-period proportions.
+
+    Each column of ``mat`` is normalised to proportions ``p_c``.  If
+    ``p_c = s_c + e_c`` with i.i.d. noise of variance ``v_e`` and a Shape
+    ``s_c`` that drifts as a random walk with step variance ``v_d``, then
+    ``D_h = mean_c ‖p_c − p_{c−h}‖² = 2 v_e + h v_d``.  The two variances
+    are the intercept / 2 and the slope of a least-squares line through
+    ``(h, D_h)`` for ``h = 1 .. min(10, n − 1)``, each clipped at 0.
+    """
+    totals = mat.sum(axis=0)
+    valid = totals > _EPS
+    props = np.where(valid, mat / np.where(valid, totals, 1.0), 0.0)
+    n = mat.shape[1]
+    hs, ds = [], []
+    for h in range(1, min(_SHAPE_DRIFT_MAX_LAG, n - 1) + 1):
+        pair = valid[h:] & valid[:-h]
+        if not pair.any():
+            continue
+        diff = props[:, h:][:, pair] - props[:, :-h][:, pair]
+        hs.append(h)
+        ds.append(float(np.mean(np.sum(diff**2, axis=0))))
+    if len(hs) < 2:
+        return 0.0, 0.0
+    slope, intercept = np.polyfit(np.asarray(hs, float), np.asarray(ds), 1)
+    return max(float(intercept) / 2.0, 0.0), max(float(slope), 0.0)
+
+
+def _k_star(mat: NDArray[np.floating], n_complete: int) -> int:
+    """Number of recent cycles to average for the frozen Shape.
+
+    Averaging the last ``K`` cycles to predict the next one has expected
+    squared error ``v_e / K + v_d (K + 1)(2K + 1) / (6K)``; setting the
+    derivative in ``K`` to zero gives ``K* = sqrt(3 v_e / v_d + 1/2)``.
+    Without drift every cycle helps, so ``K* = n_complete``.  Below three
+    cycles the variances cannot be estimated and ``_SHAPE_K`` is used.
+    """
+    if n_complete < 3:
+        return min(_SHAPE_K, n_complete)
+    v_e, v_d = _shape_noise_drift(mat)
+    if v_d <= 0.0:
+        return n_complete
+    k = round(float(np.sqrt(3.0 * v_e / v_d + 0.5)))
+    return min(max(k, 1), n_complete)
+
+
 def _estimate_shape(
     mat: NDArray[np.floating],
     n_complete: int,
@@ -118,7 +164,7 @@ def _estimate_shape(
     m : int
         Number of period blocks the forecast horizon spans.
     """
-    K = min(_SHAPE_K, n_complete)
+    K = _k_star(mat, n_complete)
     recent = mat[:, -K:]
     totals = recent.sum(axis=0, keepdims=True)
     S_global = np.where(totals > _EPS, recent / totals, 1.0 / P).mean(axis=1)
