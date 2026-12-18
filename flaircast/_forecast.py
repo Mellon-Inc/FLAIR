@@ -178,14 +178,26 @@ def _validate_and_clean_exog(
 
 
 def _preprocess_y(y_arr: NDArray[np.floating]) -> tuple[NDArray[np.floating], float]:
-    """Interpolate NaNs in ``y`` and apply a location shift to ensure positivity.
+    """Interpolate NaNs in ``y`` and apply a scale-relative location shift.
+
+    After the shift the minimum of ``y`` is at least one standard
+    deviation above zero, which keeps Box-Cox and the multiplicative
+    ``Level × Shape`` decomposition well defined.  Series that are
+    already that far above zero are left unshifted.
 
     Returns ``(y, y_shift)`` where ``y_shift`` will be subtracted from
     the final samples to undo the shift.  NaN handling delegates to the
     shared ``_interp_nan_1d`` helper so y and exog use the same policy.
     """
     y = _interp_nan_1d(y_arr)
-    y_shift = max(1 - float(y.min()), 1.0)
+    # The shift is measured in units of the series' own spread, so that
+    # forecasting ``a·y`` returns ``a`` times the forecast of ``y``.  A
+    # fixed shift of 1 made the multiplicative decomposition depend on
+    # the units the data happened to be recorded in.
+    scale = float(np.std(y))
+    if not np.isfinite(scale) or scale < _EPS:
+        scale = max(abs(float(y.mean())), 1.0)
+    y_shift = max(scale - float(y.min()), 0.0)
     return y + y_shift, y_shift
 
 

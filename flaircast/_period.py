@@ -98,6 +98,14 @@ def _select_period(
     # adding spectral candidates never changes how calendar periods are scored.
     T_max = min(n, _MAX_COMPLETE * min(calendar or candidates))
     y_sel = y[-T_max:]
+    # Candidates are scored on different sample sizes ``T = n_c · P``, so
+    # the ``T · log(RSS / T)`` terms only compare fairly when the data are
+    # in scale-free units; otherwise multiplying the series by a constant
+    # shifts each candidate's BIC by a different ``T · log(a²)`` and can
+    # change the selected period.
+    sd = float(np.std(y_sel))
+    if sd > 0.0:
+        y_sel = y_sel / sd
 
     # P=1 null: mean + noise, 1 parameter.
     rss_null = float(np.var(y_sel) * T_max)
