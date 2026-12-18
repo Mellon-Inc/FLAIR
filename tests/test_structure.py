@@ -70,8 +70,8 @@ class TestLowerClip:
 
 
 class TestShortSeries:
-    @pytest.mark.parametrize("n,freq,P", [(36, "M", 12), (21, "D", 7)])
-    def test_shape_used_from_three_periods(self, n, freq, P):
+    @pytest.mark.parametrize("n,freq,P", [(84, "M", 12), (49, "D", 7)])
+    def test_shape_used_from_seven_periods(self, n, freq, P):
         rng = np.random.default_rng(0)
         t = np.arange(n)
         y = 100 + 40 * np.sin(2 * np.pi * t / P) + 5 * rng.standard_normal(n)
