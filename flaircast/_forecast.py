@@ -757,7 +757,7 @@ def forecast(
     L_raw = L.copy()
     L = L * _optshrink_factor(svd_s, P, nc_svd if nc_svd > 0 else n_complete)
 
-    # 6. Estimate Shape (Dirichlet-Multinomial EB) — also returns m = ⌈h/P⌉
+    # 6. Estimate the frozen Shape (window K from the variogram) — also returns m = ⌈h/P⌉
     S_forecast, S_hist, m = _estimate_shape(mat, n_complete, P, secondary, L, horizon)
 
     # 7. Aggregate exog to the Level timescale (period mean) — uses m from above
