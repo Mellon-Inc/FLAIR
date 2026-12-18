@@ -185,7 +185,7 @@ def _preprocess_y(y_arr: NDArray[np.floating]) -> tuple[NDArray[np.floating], fl
     shared ``_interp_nan_1d`` helper so y and exog use the same policy.
     """
     y = _interp_nan_1d(y_arr)
-    y_shift = max(1 - float(y.min()), 1.0)
+    y_shift = max(1 - float(np.min(y)), 1.0)
     return y + y_shift, y_shift
 
 
@@ -610,9 +610,9 @@ def _assemble_and_calibrate(
     valid_rec = rec[~np.isnan(rec)]
     valid_all = y_arr[~np.isnan(y_arr)]
     if len(valid_rec) > 0 and len(valid_all) > 0:
-        y_hi = float(valid_rec.max())
-        y_range = max(y_hi - float(valid_rec.min()), _EPS_SHAPE)
-        y_floor = float(valid_all.min())
+        y_hi = float(np.max(valid_rec))
+        y_range = max(y_hi - float(np.min(valid_rec)), _EPS_SHAPE)
+        y_floor = float(np.min(valid_all))
         samples = np.clip(samples, y_floor, y_hi + y_range)
 
     # Integer snap for strictly integer-valued observations (count data).

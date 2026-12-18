@@ -99,7 +99,8 @@ def _bc_lambda(y: NDArray[np.floating]) -> float:
 def _bc(y: NDArray[np.floating], lam: float) -> NDArray[np.floating]:
     """Forward Box-Cox with `lam = 0` short-circuited to `log`."""
     y = np.maximum(y, _EPS_BOXCOX)
-    return np.log(y) if lam == 0.0 else (y**lam - 1) / lam
+    out: NDArray[np.floating] = np.log(y) if lam == 0.0 else (y**lam - 1) / lam
+    return out
 
 
 def _bc_inv(z: NDArray[np.floating], lam: float) -> NDArray[np.floating]:
@@ -165,9 +166,9 @@ def _ridge_sa(
         gcv[i] = np.mean((r / np.maximum(1 - h, _EPS)) ** 2)
 
     # Softmax weights (temperature = gcv_min)
-    gcv_min = gcv.min()
+    gcv_min = float(np.min(gcv))
     log_w = -(gcv - gcv_min) / max(gcv_min, _EPS)
-    log_w -= log_w.max()
+    log_w -= np.max(log_w)
     w = np.exp(log_w)
     w /= w.sum()
 
