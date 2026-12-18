@@ -12,6 +12,13 @@ around the mean) and ``k = 1`` parameter, while ``P ≥ 2`` has
 This unified BIC lets the MDL criterion reject periodicity when the
 rank-1 fit improvement does not justify the extra Shape parameters.
 
+Spectral candidates: the calendar table only knows periods that a clock
+or a calendar imposes.  Machine cycles, shift rotations and sensor duty
+cycles do not appear there, so the leading peaks of the periodogram are
+added to the candidate set.  They are only *candidates*: the same BIC
+decides between them, the calendar periods and the ``P = 1`` null, so a
+spurious spectral peak costs one extra SVD and nothing else.
+
 Returns the chosen `P`, the list of plausible secondary periods, the
 canonical primary period for the frequency string, and the raw calendar
 candidate list (for use by `_compute_cross_periods`).
@@ -23,8 +30,39 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import svdvals
 
-from ._constants import _EPS_LOG, _MAX_COMPLETE, _MIN_COMPLETE
+from ._constants import _EPS_LOG, _MAX_COMPLETE, _MIN_COMPLETE, _N_SPECTRAL_CANDIDATES
 from ._frequency import _get_period, _get_periods
+
+
+def _spectral_candidates(y: NDArray[np.floating], k: int = _N_SPECTRAL_CANDIDATES) -> list[int]:
+    """Integer periods of the ``k`` strongest periodogram peaks.
+
+    The series is linearly detrended first so that a trend does not leak
+    into the lowest frequencies.  Only local maxima of the periodogram
+    count as peaks (a broad peak contributes one candidate, not several
+    neighbouring bins), and only periods that leave at least
+    ``_MIN_COMPLETE`` complete cycles are returned.
+    """
+    n = len(y)
+    if k <= 0 or n < 2 * _MIN_COMPLETE:
+        return []
+    t = np.arange(n, dtype=float)
+    x = y - np.polyval(np.polyfit(t, y, 1), t)
+    power = np.abs(np.fft.rfft(x)) ** 2
+    freqs = np.fft.rfftfreq(n)
+    if len(power) < 3:
+        return []
+    inner = np.arange(1, len(power) - 1)
+    is_peak = (power[inner] > power[inner - 1]) & (power[inner] >= power[inner + 1])
+    peaks = inner[is_peak]
+    out: list[int] = []
+    for i in peaks[np.argsort(power[peaks])[::-1]]:
+        p = int(round(1.0 / freqs[i]))
+        if p >= 2 and n // p >= _MIN_COMPLETE and p not in out:
+            out.append(p)
+        if len(out) >= k:
+            break
+    return out
 
 
 def _select_period(
@@ -48,14 +86,17 @@ def _select_period(
     """
     period = _get_period(freq)
     cal = _get_periods(freq)
-    candidates = [p for p in cal if p >= 2 and n // p >= _MIN_COMPLETE] if cal else []
+    calendar = [p for p in cal if p >= 2 and n // p >= _MIN_COMPLETE] if cal else []
+    candidates = sorted(set(calendar) | set(_spectral_candidates(y)))
     if not candidates:
         if max(period, 1) >= 2 and n // max(period, 1) >= _MIN_COMPLETE:
             candidates = [max(period, 1)]
         else:
             return 1, [], period, cal, np.zeros(1), 0
 
-    T_max = min(n, _MAX_COMPLETE * min(candidates))
+    # Window length keyed to the calendar candidates when there are any, so
+    # adding spectral candidates never changes how calendar periods are scored.
+    T_max = min(n, _MAX_COMPLETE * min(calendar or candidates))
     y_sel = y[-T_max:]
 
     # P=1 null: mean + noise, 1 parameter.
@@ -80,5 +121,10 @@ def _select_period(
             nc_svd = nc
     P = best_P
 
-    secondary = [p for p in cal if p != P and p > P] if cal else []
+    if P in calendar or not cal:
+        secondary = [p for p in cal if p != P and p > P] if cal else []
+    else:
+        # A spectral (non-calendar) primary period: keep only calendar
+        # periods it divides, so cross-period lags stay whole cycles.
+        secondary = [p for p in cal if p > P and p % P == 0]
     return P, secondary, period, cal, best_svd_s, nc_svd
