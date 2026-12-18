@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from scipy.linalg import svdvals
 
 from ._constants import (
     _DIFF_TARGET,
@@ -175,6 +176,33 @@ def _validate_and_clean_exog(
 
 
 # ── y preprocessing ────────────────────────────────────────────────────
+
+
+_SHIFT_GRID = (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0)
+
+
+def _rank1_shift(
+    y: NDArray[np.floating], P: int
+) -> tuple[NDArray[np.floating], float, NDArray[np.floating] | None, int]:
+    """Choose the location shift that makes the folded matrix most rank one."""
+    scale = float(np.std(y))
+    if not np.isfinite(scale) or scale < _EPS:
+        scale = max(abs(float(np.mean(y))), 1.0)
+    y_min = float(np.min(y))
+    shifts = sorted({max(c * scale - y_min, 0.0) for c in _SHIFT_GRID})
+    nc = min(len(y) // P, _MAX_COMPLETE) if P > 1 else 0
+    if nc < _MIN_COMPLETE:
+        k = max(0.1 * scale - y_min, 0.0)
+        return y + k, k, None, 0
+    base = y[-(nc * P) :].reshape(nc, P).T
+    best = (np.inf, 0.0, None)
+    for k in shifts:
+        sv = svdvals(base + k)
+        rss1 = float(np.sum(sv[1:] ** 2))
+        if rss1 < best[0] * (1 - 1e-9):
+            best = (rss1, k, sv)
+    _, k, sv = best
+    return y + k, k, sv, nc
 
 
 def _preprocess_y(y_arr: NDArray[np.floating]) -> tuple[NDArray[np.floating], float]:
@@ -711,12 +739,19 @@ def forecast(
 
     rng = np.random.RandomState(seed)
 
-    # 2. Preprocess y: NaN interp + positivity shift
-    y, y_shift = _preprocess_y(y_arr)
-    n = len(y)
+    # 2. Preprocess y: NaN interp, then MDL period selection on the
+    #    unshifted series (the location shift must not decide the period).
+    y_int = _interp_nan_1d(y_arr)
+    n = len(y_int)
+    P, secondary, period, _cal, svd_s, nc_svd = _select_period(y_int, n, freq)
 
-    # 3. MDL period selection (with fallback to P=1 / Gaussian for very short series)
-    P, secondary, period, _cal, svd_s, nc_svd = _select_period(y, n, freq)
+    # 2b. Location shift: the one under which the folded matrix is closest
+    #     to rank one, i.e. where ``Level x Shape`` holds best.  A truly
+    #     multiplicative series keeps a shift near zero; an additive
+    #     seasonal pattern prefers a large shift (the additive limit).
+    y, y_shift, s_new, nc_new = _rank1_shift(y_int, P)
+    if s_new is not None:
+        svd_s, nc_svd = s_new, nc_new
     n_complete = n // P
     if n_complete < _MIN_COMPLETE:
         if P > 1:
