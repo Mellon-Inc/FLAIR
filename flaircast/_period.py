@@ -59,12 +59,11 @@ def _select_period(
     y_sel = y[-T_max:]
     # Candidates are scored on different sample sizes ``T = n_c · P``, so
     # their BIC is compared per observation (``BIC / T``, the description
-    # length per sample).  Totals over different ``T`` are not comparable:
-    # the ``T · log(RSS / T)`` term then depends on the units of the data,
-    # and multiplying the series by a constant could change the selected
-    # period.  Per observation, a change of units shifts every candidate
-    # by the same ``log a²``.  The window is still standardised so that the
-    # ``_EPS_LOG`` floor on ``RSS / T`` is also unit-free.
+    # length per sample), so a candidate is not scored on how many rows it
+    # happens to cover.  Per observation, a change of units shifts every
+    # candidate by the same ``log a²``, so the choice is scale-invariant
+    # even without the standardisation below; the window is still
+    # standardised so that the ``_EPS_LOG`` floor on ``RSS / T`` is unit-free.
     # A constant series has a std of rounding noise, not 0; dividing by it
     # would blow that noise up to unit variance and let it look periodic.
     sd = float(np.std(y_sel))
