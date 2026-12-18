@@ -15,3 +15,9 @@ def test_selected_period_is_scale_invariant(a: float) -> None:
     y = (1 + 0.5 * np.sin(2 * np.pi * t / 24)) * (1 + 0.1 * rng.standard_normal(2000))
     y = (y - y.mean()) / y.std()
     assert _select_period(a * y, 2000, "H")[0] == _select_period(y, 2000, "H")[0] == 24
+
+
+@pytest.mark.parametrize("c", [0.1, 1.1, 7.3])
+def test_constant_series_has_no_period(c: float) -> None:
+    y = np.full(1440, c)
+    assert _select_period(y, 1440, "H")[0] == 1
