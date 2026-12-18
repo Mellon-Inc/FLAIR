@@ -36,3 +36,10 @@ def test_recovers_variance_ratio():
 def test_short_series_keeps_default():
     mat = _folded(v_e=1e-4, v_d=1e-4, n=2)
     assert _k_star(mat, 2) == 2
+
+
+def test_window_is_capped_at_phase_noise_window():
+    from flaircast._constants import _PHASE_NOISE_K
+
+    mat = _folded(v_e=1e-4, v_d=0.0, n=200)
+    assert _k_star(mat, 200) <= _PHASE_NOISE_K

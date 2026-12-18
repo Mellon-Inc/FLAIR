@@ -26,7 +26,14 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
-from ._constants import _EPS, _EPS_LOG, _EPS_SHAPE, _SHAPE_DRIFT_MAX_LAG, _SHAPE_K
+from ._constants import (
+    _EPS,
+    _EPS_LOG,
+    _EPS_SHAPE,
+    _PHASE_NOISE_K,
+    _SHAPE_DRIFT_MAX_LAG,
+    _SHAPE_K,
+)
 
 
 def _compute_shape2(
@@ -117,16 +124,21 @@ def _k_star(mat: NDArray[np.floating], n_complete: int) -> int:
     Averaging the last ``K`` cycles to predict the next one has expected
     squared error ``v_e / K + v_d (K + 1)(2K + 1) / (6K)``; setting the
     derivative in ``K`` to zero gives ``K* = sqrt(3 v_e / v_d + 1/2)``.
-    Without drift every cycle helps, so ``K* = n_complete``.  Below three
-    cycles the variances cannot be estimated and ``_SHAPE_K`` is used.
+    Without drift every cycle helps.  ``K*`` is capped at
+    ``_PHASE_NOISE_K``, so the Shape and the phase-noise residuals look at
+    the same recent cycles; without the cap, series with no measurable
+    drift averaged hundreds of cycles and lost recent Shape changes.
+    Below three cycles the variances cannot be estimated and ``_SHAPE_K``
+    is used.
     """
     if n_complete < 3:
         return min(_SHAPE_K, n_complete)
+    k_max = min(_PHASE_NOISE_K, n_complete)
     v_e, v_d = _shape_noise_drift(mat)
     if v_d <= 0.0:
-        return n_complete
+        return k_max
     k = round(float(np.sqrt(3.0 * v_e / v_d + 0.5)))
-    return min(max(k, 1), n_complete)
+    return min(max(k, 1), k_max)
 
 
 def _estimate_shape(
