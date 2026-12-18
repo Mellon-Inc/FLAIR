@@ -196,8 +196,8 @@ def _preprocess_y(y_arr: NDArray[np.floating]) -> tuple[NDArray[np.floating], fl
     # the units the data happened to be recorded in.
     scale = float(np.std(y))
     if not np.isfinite(scale) or scale < _EPS:
-        scale = max(abs(float(y.mean())), 1.0)
-    y_shift = max(scale - float(y.min()), 0.0)
+        scale = max(abs(float(np.mean(y))), 1.0)
+    y_shift = max(scale - float(np.min(y)), 0.0)
     return y + y_shift, y_shift
 
 
@@ -623,14 +623,14 @@ def _assemble_and_calibrate(
     valid_rec = rec[~np.isnan(rec)]
     valid_all = y_arr[~np.isnan(y_arr)]
     if len(valid_rec) > 0 and len(valid_all) > 0:
-        y_hi = float(valid_rec.max())
-        y_lo = float(valid_rec.min())
+        y_hi = float(np.max(valid_rec))
+        y_lo = float(np.min(valid_rec))
         y_range = max(y_hi - y_lo, _EPS_SHAPE)
         # Non-negative series keep the physical floor at 0, not at the
         # observed minimum: a declining series must be able to go below
         # anything it has shown so far.  Series that already take
         # negative values get the mirror image of the upper bound.
-        y_floor = 0.0 if float(valid_all.min()) >= 0.0 else y_lo - y_range
+        y_floor = 0.0 if float(np.min(valid_all)) >= 0.0 else y_lo - y_range
         samples = np.clip(samples, y_floor, y_hi + y_range)
 
     # Integer snap for strictly integer-valued observations (count data).
