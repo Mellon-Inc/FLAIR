@@ -69,9 +69,7 @@ def _bc_lambda(y: NDArray[np.floating]) -> float:
         var[0] = float(np.var(logy))
         # Centering log y before exponentiating rescales y^λ by a constant
         # factor exp(λ·mean log y); undo it in the variance.
-        var[1:] = (
-            np.var(powed, axis=1) * np.exp(2 * lams[1:] * logy.mean()) / lams[1:] ** 2
-        )
+        var[1:] = np.var(powed, axis=1) * np.exp(2 * lams[1:] * logy.mean()) / lams[1:] ** 2
     llf = (lams - 1.0) * logy.sum() - 0.5 * len(yp) * np.log(np.maximum(var, _EPS_LOG_BC))
     llf = np.where(np.isfinite(llf), llf, -np.inf)
     i = int(np.argmax(llf))
@@ -91,7 +89,7 @@ def _bc_lambda(y: NDArray[np.floating]) -> float:
                 v = float(np.var(np.exp(lam * lc))) * np.exp(2 * lam * logy.mean()) / lam**2
         if not np.isfinite(v) or v <= 0.0:
             return np.inf
-        return -((lam - 1.0) * s_log - 0.5 * n_pos * np.log(v))
+        return float(-((lam - 1.0) * s_log - 0.5 * n_pos * np.log(v)))
 
     res = minimize_scalar(neg_llf, bounds=(lo, hi), method="bounded", options={"xatol": 1e-5})
     lam = float(res.x) if res.success and res.fun <= -llf[i] else float(lams[i])

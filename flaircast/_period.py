@@ -72,7 +72,7 @@ def _spectral_candidates(y: NDArray[np.floating], k: int = _N_SPECTRAL_CANDIDATE
     peaks = inner[is_peak]
     out: list[int] = []
     for i in peaks[np.argsort(power[peaks])[::-1]]:
-        p = int(round(1.0 / freqs[i]))
+        p = round(float(1.0 / freqs[i]))
         if p >= 2 and n // p >= _MIN_COMPLETE and p not in out:
             out.append(p)
         if len(out) >= k:
@@ -106,9 +106,7 @@ def _select_period(
     # describes the same cycle (a harmonic, or several cycles folded
     # together), which the calendar candidate and Shape₂ already cover.
     spectral = [
-        p
-        for p in _spectral_candidates(y)
-        if not any(p % c == 0 or c % p == 0 for c in calendar)
+        p for p in _spectral_candidates(y) if not any(p % c == 0 or c % p == 0 for c in calendar)
     ]
     candidates = sorted(set(calendar) | set(spectral))
     if not candidates:
