@@ -20,8 +20,7 @@ from functools import lru_cache
 import numpy as np
 from numpy.typing import NDArray
 from scipy.integrate import quad
-from scipy.optimize import brentq
-from scipy.stats import boxcox as scipy_boxcox
+from scipy.optimize import brentq, minimize_scalar
 
 from ._constants import (
     _ALPHA_LOG_MAX,
@@ -34,23 +33,67 @@ from ._constants import (
     _N_ALPHAS,
 )
 
+# Grid over the admissible Box-Cox range [0, 1] for `_bc_lambda`.
+_BC_GRID = np.linspace(0.0, 1.0, 41)
+_EPS_LOG_BC = 1e-300
+
 # ── Box-Cox ─────────────────────────────────────────────────────────────
 
 
 def _bc_lambda(y: NDArray[np.floating]) -> float:
-    """Estimate Box-Cox lambda, clipped to `[0, 1]` and falling back to 1.0.
+    """Maximum-likelihood Box-Cox lambda on ``[0, 1]``, falling back to 1.0.
 
     The clip keeps the recovered Level on a stable scale: `lam = 0` is
     log, `lam = 1` is identity, intermediate values smoothly interpolate.
+
+    Because only ``[0, 1]`` is ever used, the profile log-likelihood
+    ``(λ − 1) Σ log y − (n / 2) log Var(bc(y, λ))`` is evaluated on a
+    grid over that interval in one vectorised pass, then refined by a
+    bounded scalar search between the best grid point's neighbours.  This gives
+    the same answer as ``scipy.stats.boxcox`` followed by the clip, up
+    to ~1e-4 in ``λ``, at a small fraction of the cost (the scipy MLE
+    was ~87 % of total forecast time).
     """
     yp = y[y > 0]
     if len(yp) < _MIN_POSITIVE_FOR_BC:
         return 1.0
-    try:
-        _, lam = scipy_boxcox(yp)
-        return float(np.clip(lam, 0.0, 1.0))
-    except (ValueError, RuntimeError):
+    logy = np.log(yp)
+    if not np.all(np.isfinite(logy)) or float(np.ptp(logy)) == 0.0:
         return 1.0
+    lams = _BC_GRID
+    # bc(y, λ) for λ > 0 is (y^λ − 1)/λ; its variance equals Var(y^λ)/λ².
+    # λ = 0 is the log transform.
+    with np.errstate(over="ignore", invalid="ignore"):
+        powed = np.exp(lams[1:, None] * (logy - logy.mean())[None, :])
+        var = np.empty(len(lams))
+        var[0] = float(np.var(logy))
+        # Centering log y before exponentiating rescales y^λ by a constant
+        # factor exp(λ·mean log y); undo it in the variance.
+        var[1:] = np.var(powed, axis=1) * np.exp(2 * lams[1:] * logy.mean()) / lams[1:] ** 2
+    llf = (lams - 1.0) * logy.sum() - 0.5 * len(yp) * np.log(np.maximum(var, _EPS_LOG_BC))
+    llf = np.where(np.isfinite(llf), llf, -np.inf)
+    i = int(np.argmax(llf))
+    if not np.isfinite(llf[i]):
+        return 1.0
+    lo = float(lams[max(i - 1, 0)])
+    hi = float(lams[min(i + 1, len(lams) - 1)])
+    lc = logy - logy.mean()
+    s_log = float(logy.sum())
+    n_pos = len(yp)
+
+    def neg_llf(lam: float) -> float:
+        if lam <= 0.0:
+            v = float(np.var(logy))
+        else:
+            with np.errstate(over="ignore", invalid="ignore"):
+                v = float(np.var(np.exp(lam * lc))) * np.exp(2 * lam * logy.mean()) / lam**2
+        if not np.isfinite(v) or v <= 0.0:
+            return np.inf
+        return float(-((lam - 1.0) * s_log - 0.5 * n_pos * np.log(v)))
+
+    res = minimize_scalar(neg_llf, bounds=(lo, hi), method="bounded", options={"xatol": 1e-5})
+    lam = float(res.x) if res.success and res.fun <= -llf[i] else float(lams[i])
+    return float(np.clip(lam, 0.0, 1.0))
 
 
 def _bc(y: NDArray[np.floating], lam: float) -> NDArray[np.floating]:
