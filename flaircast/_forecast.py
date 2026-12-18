@@ -572,8 +572,9 @@ def _assemble_and_calibrate(
     1. Multiplicative assembly with the per-block Shape vector and the
        sampled phase noise; subtract the location shift.
     2. Clip to a plausible support: above, the recent-window maximum
-       plus the recent range; below, 0 for non-negative series and the
-       recent minimum minus the recent range otherwise, so a declining
+       plus the recent range; below, 0 for non-negative series and otherwise
+       the lower of the global minimum and the recent minimum minus the
+       recent range, so a declining
        series is not pinned at its past minimum.  The recent-window range floor
        is ``_EPS_SHAPE`` (scale-free), which pins near-constant tails to
        their historical value instead of inheriting a spurious ±1 margin.
@@ -591,9 +592,10 @@ def _assemble_and_calibrate(
     S_h = S_forecast[step_idx, phase_idx]
     samples = L_hat_all[:, step_idx] * S_h[np.newaxis, :] * (1 + phase_noise) - y_shift
 
-    # Clip to historical support.  The lower bound is the global
-    # observed minimum ``y_floor`` — a physical constraint that
-    # prevents negative forecasts on non-negative series.  The upper
+    # Clip to a plausible support.  The lower bound ``y_floor`` is 0
+    # for non-negative series (a physical constraint that prevents
+    # negative forecasts) and never above the global observed minimum
+    # for series with negative values.  The upper
     # bound is the recent-window maximum plus one range, preventing
     # unbounded extrapolation from Box-Cox inverse overflow.  No
     # symmetric lower-range clip is applied: the bootstrap predictive
@@ -610,8 +612,11 @@ def _assemble_and_calibrate(
         # Non-negative series keep the physical floor at 0, not at the
         # observed minimum: a declining series must be able to go below
         # anything it has shown so far.  Series that already take
-        # negative values get the mirror image of the upper bound.
-        y_floor = 0.0 if float(np.min(valid_all)) >= 0.0 else y_lo - y_range
+        # negative values get the mirror image of the upper bound, but
+        # never a floor above their global minimum (old negatives with a
+        # recent positive window must not tighten the support).
+        y_min_all = float(np.min(valid_all))
+        y_floor = 0.0 if y_min_all >= 0.0 else min(y_lo - y_range, y_min_all)
         samples = np.clip(samples, y_floor, y_hi + y_range)
 
     # Integer snap for strictly integer-valued observations (count data).
