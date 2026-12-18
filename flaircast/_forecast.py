@@ -14,23 +14,24 @@ Algorithm 1 in the paper:
 
     1. ``_validate_inputs``           — type / shape / value checks
     2. ``_validate_and_clean_exog``   — exog shape checks + NaN impute
-    3. ``_preprocess_y``              — y NaN interp + positivity shift
+    3. ``_select_period``             — MDL period selection on the unshifted series
+       ``_rank1_shift``               — location shift where Level × Shape fits best
     4. ``_degenerate_p1_fallback``    — short-series Gaussian fallback
-    5. ``_truncate_to_max_complete``  — cap on memory / runtime
-    6. ``_aggregate_exog_to_level``   — period-mean aggregation of X
-    7. ``_apply_shape2_deseason``     — Shape₂ deseasonalization of L
-    8. ``_build_level_design``        — Ridge feature matrix construction
-    9. ``_compute_damped_trend``      — LSR1 boundary extrapolation
-    10. ``_compute_lwcp_leverages``   — per-horizon test-point leverage
-    11. ``_sample_level_paths``       — Student-t noise + recursive paths
-    12. ``_phase_noise_sample``       — SVD residual column sampling
-    13. ``_assemble_and_calibrate``   — L × S × (1+ε) + clip + shrinkage
+    5. ``_aggregate_exog_to_level``   — period-mean aggregation of X
+    6. ``_apply_shape2_deseason``     — Shape₂ deseasonalization of L
+    7. ``_build_level_design``        — Ridge feature matrix construction
+    8. ``_compute_damped_trend``      — LSR1 boundary extrapolation
+    9. ``_compute_lwcp_leverages``    — per-horizon test-point leverage
+    10. ``_sample_level_paths``       — Student-t noise + recursive paths
+    11. ``_phase_noise_sample``       — SVD residual column sampling
+    12. ``_assemble_and_calibrate``   — L × S × (1+ε) + clip + shrinkage
 """
 
 from __future__ import annotations
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from scipy.linalg import svdvals
 
 from ._constants import (
     _DIFF_TARGET,
@@ -41,6 +42,8 @@ from ._constants import (
     _MAX_COMPLETE,
     _MIN_COMPLETE,
     _PHASE_NOISE_K,
+    _SHIFT_GRID,
+    _SHIFT_P1,
 )
 from ._level import _bc, _bc_inv, _bc_lambda, _estimate_phi, _optshrink_factor, _ridge_sa
 from ._period import _select_period
@@ -122,7 +125,7 @@ def _validate_and_clean_exog(
     NaN policy (column-wise, mirrors the y-side ``_interp_nan_1d``):
 
     - For each column of ``X_hist`` we linear-interpolate over the
-      column index axis (matching ``_preprocess_y``).
+      column index axis (matching the y-side interpolation).
     - For each column of ``X_future`` we likewise interpolate when the
       column has at least one valid value, but if the entire future
       column is NaN we forward-fill with the *last valid X_hist value*
@@ -177,16 +180,45 @@ def _validate_and_clean_exog(
 # ── y preprocessing ────────────────────────────────────────────────────
 
 
-def _preprocess_y(y_arr: NDArray[np.floating]) -> tuple[NDArray[np.floating], float]:
-    """Interpolate NaNs in ``y`` and apply a location shift to ensure positivity.
+def _rank1_shift(
+    y: NDArray[np.floating], P: int
+) -> tuple[NDArray[np.floating], float, NDArray[np.floating] | None, int]:
+    """Choose the location shift under which ``Level × Shape`` fits best.
 
-    Returns ``(y, y_shift)`` where ``y_shift`` will be subtracted from
-    the final samples to undo the shift.  NaN handling delegates to the
-    shared ``_interp_nan_1d`` helper so y and exog use the same policy.
+    ``Level × Shape`` says the folded ``P × n_c`` matrix is rank one.  A
+    location shift ``k`` moves the data between a multiplicative reading
+    (``k`` near 0) and an additive one (large ``k``: a rank-one fit of
+    ``L + S + k`` improves as ``k`` grows).  The shift is chosen from
+    ``max(c · std(y) − min(y), 0)`` for ``c`` in ``_SHIFT_GRID`` as the
+    one with the smallest rank-one residual; ties go to the smallest
+    shift.  Every candidate scales with the data, so the chosen shift
+    for ``a · y`` is ``a`` times the shift for ``y`` (except for a
+    constant series, whose scale falls back to ``max(|mean|, 1)``).
+
+    Without a folded matrix (``P = 1`` or fewer than ``_MIN_COMPLETE``
+    cycles) the shift is ``max(_SHIFT_P1 · std(y) − min(y), 0)``.
+
+    Returns ``(y + k, k, singular values at k, n_c)``; the singular values
+    are ``None`` when no folded matrix was used.
     """
-    y = _interp_nan_1d(y_arr)
-    y_shift = max(1 - float(np.min(y)), 1.0)
-    return y + y_shift, y_shift
+    scale = float(np.std(y))
+    if not np.isfinite(scale) or scale < _EPS:
+        scale = max(abs(float(np.mean(y))), 1.0)
+    y_min = float(np.min(y))
+    shifts = sorted({max(c * scale - y_min, 0.0) for c in _SHIFT_GRID})
+    nc = min(len(y) // P, _MAX_COMPLETE) if P > 1 else 0
+    if nc < _MIN_COMPLETE:
+        k = max(_SHIFT_P1 * scale - y_min, 0.0)
+        return y + k, k, None, 0
+    base = y[-(nc * P) :].reshape(nc, P).T
+    best = (np.inf, 0.0, None)
+    for k in shifts:
+        sv = svdvals(base + k)
+        rss1 = float(np.sum(sv[1:] ** 2))
+        if rss1 < best[0] * (1 - 1e-9):
+            best = (rss1, k, sv)
+    _, k, sv = best
+    return y + k, k, sv, nc
 
 
 def _degenerate_p1_fallback(
@@ -711,12 +743,12 @@ def forecast(
 
     rng = np.random.RandomState(seed)
 
-    # 2. Preprocess y: NaN interp + positivity shift
-    y, y_shift = _preprocess_y(y_arr)
-    n = len(y)
+    # 2. Preprocess y: NaN interp, then MDL period selection on the
+    #    unshifted series (the location shift must not decide the period).
+    y_int = _interp_nan_1d(y_arr)
+    n = len(y_int)
+    P, secondary, period, _cal, svd_s, nc_svd = _select_period(y_int, n, freq)
 
-    # 3. MDL period selection (with fallback to P=1 / Gaussian for very short series)
-    P, secondary, period, _cal, svd_s, nc_svd = _select_period(y, n, freq)
     n_complete = n // P
     if n_complete < _MIN_COMPLETE:
         if P > 1:
@@ -725,6 +757,7 @@ def forecast(
             n_complete = n
             svd_s = np.zeros(1)  # invalidate stale SVD from discarded P
         if n_complete < _MIN_COMPLETE:
+            y, y_shift, _, _ = _rank1_shift(y_int, 1)
             return _degenerate_p1_fallback(y, horizon, n_samples, n, y_shift, rng)
 
     # 3a. Dynamic Ridge DoF guard.  The Level Ridge LOOCV is stable when
@@ -745,6 +778,16 @@ def forecast(
             n_complete = n
             svd_s = np.zeros(1)  # invalidate stale SVD from discarded P
 
+    # 3b. Location shift for the final P: the one under which the folded
+    #     matrix is closest to rank one, i.e. where ``Level x Shape`` holds
+    #     best.  A truly multiplicative series keeps a shift near zero; an
+    #     additive seasonal pattern prefers a large shift (the additive
+    #     limit).  Its SVD replaces the one from period selection, which was
+    #     computed on the unshifted, standardised window.
+    y, y_shift, s_new, nc_new = _rank1_shift(y_int, P)
+    if s_new is not None:
+        svd_s, nc_svd = s_new, nc_new
+
     # 4. Cap to MAX_COMPLETE periods (memory / runtime guard)
     if n_complete > _MAX_COMPLETE:
         y = y[-(_MAX_COMPLETE * P) :]
@@ -760,7 +803,7 @@ def forecast(
     L = mat.sum(axis=0)
 
     # 5a. Gavish-Donoho 2014 optimal Frobenius shrinkage of the rank-1
-    #     singular value, reusing the SVD that BIC period selection
+    #     singular value, reusing the SVD that the shift selection
     #     already computed ("One SVD" principle).  L is collinear with
     #     σ₁v₁, so the scalar shrinkage factor applies directly.
     #     L_raw is kept for phase-noise residuals (Finding 3: using the
