@@ -1,0 +1,66 @@
+"""Tests for the period nominated by the periodogram (``_spectral_period``)."""
+
+import numpy as np
+import pytest
+
+from flaircast import forecast, forecast_many
+from flaircast._period import _select_period, _spectral_period
+
+
+def _cycle(P, n, seed=0, noise=3.0):
+    t = np.arange(n)
+    eps = np.random.default_rng(seed).standard_normal(n)
+    return 100 + 30 * np.sin(2 * np.pi * t / P) + noise * eps
+
+
+@pytest.mark.parametrize("P,cal", [(17, [24, 168]), (45, [6, 144]), (11, [])])
+def test_non_calendar_cycle_is_selected(P, cal):
+    y = _cycle(P, P * 60)[None]
+    assert _spectral_period(y, cal)[0][0] == P
+    assert _select_period(y, cal)[0] == P
+
+
+def test_calendar_cycle_is_unchanged():
+    y = _cycle(24, 24 * 60)[None]
+    assert _spectral_period(y, [24, 168])[0][0] == 0
+    assert _select_period(y, [24, 168])[0] == 24
+
+
+@pytest.mark.parametrize("P", [12, 48])
+def test_harmonics_and_multiples_of_the_calendar_are_dropped(P):
+    assert _spectral_period(_cycle(P, 2400)[None], [24])[0][0] == 0
+
+
+def test_noise_and_random_walks_nominate_almost_nothing():
+    e = np.random.default_rng(1).standard_normal((400, 1000))
+    for Y in (e, np.cumsum(e, axis=1)):
+        assert np.count_nonzero(_spectral_period(Y, [24, 168])[0]) <= 4
+        assert set(_select_period(Y, [24, 168]).tolist()) <= {1, 24, 168}
+
+
+def test_growth_without_a_cycle_is_not_folded():
+    e = np.random.default_rng(2).standard_normal((2000, 30))
+    Y = 100 * np.exp(np.cumsum(0.05 + 0.03 * e, axis=1))
+    assert np.mean(_select_period(Y, []) > 1) < 0.01
+
+
+@pytest.mark.parametrize("n", [1, 5, 6, 7, 20])
+def test_degenerate_series(n):
+    Y = np.stack([np.zeros(n), np.full(n, 0.1), 1e6 + 0.1 * np.arange(n)])
+    assert not _spectral_period(Y, [])[0].any()
+    assert (_select_period(Y, []) == 1).all()
+
+
+def test_found_period_is_independent_of_units_and_offset():
+    y = _cycle(17, 1000)
+    Y = np.stack([y, 1e-4 * y, 1e4 * y, y - 500])
+    assert (_select_period(Y, [24, 168]) == 17).all()
+
+
+def test_forecast_uses_the_found_cycle_and_matches_forecast_many():
+    ys = [_cycle(P, 1000, seed=P) for P in (17, 24, 13)] + [np.arange(1000.0)]
+    many = forecast_many(ys, 34, "H", n_samples=50, seeds=[0, 1, 2, 3])
+    for i, y in enumerate(ys):
+        np.testing.assert_allclose(many[i], forecast(y, 34, "H", 50, i), rtol=1e-9)
+    truth = 100 + 30 * np.sin(2 * np.pi * np.arange(1000, 1034) / 17)
+    assert np.abs(np.median(many[0], axis=0) - truth).mean() < 4
