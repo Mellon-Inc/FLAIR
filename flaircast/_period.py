@@ -59,9 +59,10 @@ def _spectral_period(Y: Float, calendar: list[int]) -> tuple[Index, int]:
     and ``log M`` for naming one of the ``M`` frequencies, so a peak counts
     only above ``σ² (log n + log M)``.
 
-    A period that divides, or is a multiple of, a calendar candidate is the
-    same cycle and is dropped, and so is a peak within one frequency bin of
-    it, which the periodogram cannot tell apart.  Returns the periods and ``M``.
+    A period that divides, or is a multiple of, a calendar candidate is
+    treated as the same cycle and dropped, and so is a peak within one
+    frequency bin of it, which the periodogram cannot tell apart.  Returns
+    the periods and ``M``.
     """
     B, n = Y.shape
     found = np.zeros(B, dtype=np.intp)

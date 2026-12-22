@@ -15,7 +15,8 @@ The pipeline is written once, for a stack of series (see `_stack`);
        ``_validate_series``           — shape / value checks of a series
        ``_validate_and_clean_exog``   — exog shape checks + NaN impute
     2. ``_prepare``                   — NaN interpolation, support of the forecast,
-       ``_select_period``               MDL period selection on the unshifted series
+       ``_select_period``               MDL period selection on the unshifted series,
+                                         calendar periods and the periodogram peak
     3. ``_fit``, for series that share the period and the number of cycles:
        ``_rank1_shift``               — location shift where Level × Shape fits best
        ``_optshrink_factor``          — shrinkage of the Level
