@@ -103,16 +103,15 @@ def _bc_lambda(L: Float) -> Float:
     hi = lams[np.minimum(i + 1, len(lams) - 1)]
     var0 = var[:, 0]
 
-    def neg_llf(x: Float, sel: Index | None) -> Float:
+    def neg_llf(x: Float, sel: Index | slice) -> Float:
         # ``-llf`` at one ``x`` per row; ``x > 0`` except where the bracket starts at 0.
-        if sel is None:
-            lc_, mean_, s_log_, v0 = lc, mean, s_log, var0
-        else:
-            lc_, mean_, s_log_, v0 = lc[sel], mean[sel], s_log[sel], var0[sel]
-        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            v = np.var(np.exp(x[:, None] * lc_), axis=1) * np.exp(2 * x * mean_)
-            v = np.where(x > 0.0, v / _pow_scalar(x, 2.0), v0)
-            out = -((x - 1.0) * s_log_ - (0.5 * n) * np.log(v))
+        # The variance is np.var's arithmetic without its call overhead.
+        # `_fminbound` silences overflow around the search.
+        z = np.exp(x[:, None] * lc[sel])
+        z -= z.sum(axis=1, keepdims=True) / n
+        v = (z * z).sum(axis=1) / n * np.exp(2 * x * mean[sel])
+        v = np.where(x > 0.0, v / _pow_scalar(x, 2.0), var0[sel])
+        out = -((x - 1.0) * s_log[sel] - (0.5 * n) * np.log(v))
         out[~np.isfinite(v) | (v <= 0.0)] = np.inf
         return out  # type: ignore[no-any-return]
 

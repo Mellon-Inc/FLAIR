@@ -5,6 +5,7 @@ The pipeline's operators take stacks of series; the tests pass stacks of one.
 
 import numpy as np
 import pytest
+from scipy.optimize import minimize_scalar
 
 from flaircast import (
     FREQ_TO_PERIOD,
@@ -19,7 +20,7 @@ from flaircast import (
     _ridge_sa,
 )
 from flaircast._level import _mp_median, _optshrink_factor
-from flaircast._stack import _POWER_MIN_SIZE, _rank1_residual
+from flaircast._stack import _BRENT_MIN_STACK, _POWER_MIN_SIZE, _fminbound, _rank1_residual
 
 # ── _resolve_freq ───────────────────────────────────────────────────────
 
@@ -104,6 +105,72 @@ class TestBcLambda:
         y = np.full(100, 5.0)
         lam = _bc_lambda(y[None])[0]
         assert 0.0 <= lam <= 1.0
+
+    def test_does_not_depend_on_the_stack(self):
+        rng = np.random.RandomState(0)
+        # Powers of a normal: the optimum lies near 1 / power, inside [0, 1].
+        size = 3 * _BRENT_MIN_STACK
+        y = rng.normal(6.0, 1.0, (size, 60)) ** rng.uniform(1.0, 6.0, (size, 1))
+        alone = np.concatenate([_bc_lambda(row[None]) for row in y])
+        assert len(np.unique(alone)) > _BRENT_MIN_STACK
+        for b in (2, _BRENT_MIN_STACK - 1, _BRENT_MIN_STACK, size):
+            np.testing.assert_array_equal(_bc_lambda(y[:b]), alone[:b])
+
+    def test_same_bits_as_scipy_on_the_textbook_likelihood(self):
+        # np.var and minimize_scalar, one series at a time.
+        def scalar(y):
+            logy = np.log(y)
+            lc = logy - logy.mean()
+
+            def neg_llf(lam):
+                v = np.var(logy)
+                if lam > 0.0:
+                    v = np.var(np.exp(lam * lc)) * np.exp(2 * lam * logy.mean()) / float(lam) ** 2
+                return float(-((lam - 1.0) * logy.sum() - 0.5 * len(y) * np.log(v)))
+
+            grid = np.linspace(0.0, 1.0, 41)
+            i = int(np.argmin([neg_llf(lam) for lam in grid]))
+            bounds = (grid[max(i - 1, 0)], grid[min(i + 1, 40)])
+            res = minimize_scalar(neg_llf, bounds=bounds, method="bounded")
+            return res.x if res.fun <= neg_llf(grid[i]) else grid[i]
+
+        rng = np.random.RandomState(1)
+        y = rng.normal(6.0, 1.0, (300, 37)) ** rng.uniform(0.8, 8.0, (300, 1))
+        np.testing.assert_array_equal(_bc_lambda(y), [scalar(row) for row in y])
+
+
+# ── _fminbound ──────────────────────────────────────────────────────────
+
+
+class TestFminbound:
+    @pytest.mark.parametrize("size", [1, _BRENT_MIN_STACK - 1, _BRENT_MIN_STACK, 100])
+    def test_same_points_as_scipy(self, size):
+        # Rows converge after different numbers of steps, so a large stack
+        # also crosses from arrays to floats on the way.
+        rng = np.random.RandomState(size)
+        c, d, w = rng.uniform(-0.2, 1.2, size), rng.uniform(-3, 3, size), rng.uniform(1, 9, size)
+
+        def f(x, c, d, w):
+            u = x - c
+            return u * u * (1.0 + d * u + w * u * u) + 0.1 * abs(x - 0.5)
+
+        lo, hi = np.zeros(size), rng.uniform(0.5, 1.0, size)
+        x, fx, flag = _fminbound(lambda x, rows: f(x, c[rows], d[rows], w[rows]), lo, hi)
+        want = [
+            minimize_scalar(f, args=(c[i], d[i], w[i]), bounds=(lo[i], hi[i]), method="bounded")
+            for i in range(size)
+        ]
+        np.testing.assert_array_equal(x, [r.x for r in want])
+        np.testing.assert_array_equal(fx, [r.fun for r in want])
+        assert not flag.any()
+
+    @pytest.mark.parametrize("size", [1, 2 * _BRENT_MIN_STACK])
+    def test_flags_rows_that_run_out_of_evaluations(self, size):
+        c = np.full(size, 0.3)
+        *_, flag = _fminbound(
+            lambda x, rows: np.cosh(x - c[rows]), np.zeros(size), np.ones(size), maxfun=4
+        )
+        assert (flag == 1).all()
 
 
 # ── _bc / _bc_inv roundtrip ────────────────────────────────────────────
