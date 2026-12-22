@@ -292,7 +292,7 @@ out = forecast_many([y1, y2, y3], horizon=24, freq='H', seeds=[0, 1, 2])
 out[0].shape   # (200, 24)
 ```
 
-Use it whenever you have many series. On the 190,674 series of the 27 Chronos zero-shot datasets (one thread, 200 sample paths), `forecast_many` takes 87 s and calling `forecast` once per series takes 747 s. The gain is largest for many short series (21× on M4 Yearly) and small for a few long ones (1.6× on ERCOT). A single series is not faster this way.
+Use it whenever you have many series. On the 190,674 series of the 27 Chronos zero-shot datasets (one thread, 200 sample paths), `forecast_many` takes 78 s and calling `forecast` once per series takes 678 s. The gain is largest for many short series (17× on M4 Yearly) and small for a few long ones (1.4× on ERCOT). A single series is not faster this way.
 
 ### `FLAIR(freq, n_samples=200, seed=None)`
 
