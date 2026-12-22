@@ -97,7 +97,7 @@ Under the hood:
 - The columns are z-scored using **training-window statistics only** so the Ridge regularization sees comparable scales.
 - The standardized columns are appended directly to the Level Ridge feature matrix — **no separate gating step**.  FLAIR's existing LOOCV soft-averaged Ridge already shrinks columns whose contribution to leave-one-out error is negligible, so noise covariates are naturally damped.
 
-"One SVD, One Ridge" is preserved.  When `X_hist=None` the result is bit-identical to the v0.4.x behavior.""",
+"One SVD, One Ridge" is preserved.  When `X_hist=None` the result is bit-identical to a call without the exog arguments.""",
         cell_id="why-exog",
     ),
     md(
@@ -253,7 +253,7 @@ print(f"{'sMAPE':<8} {sm_no:>10.2f} {sm_ex:>10.2f}   {(sm_ex / sm_no - 1) * 100:
     ),
     md(
         """\
-A single train/test split is noisy.  For a proper rolling-origin evaluation across 12 forecast origins (covering year 2 of the dataset) FLAIR + exog reduces MASE by **−9.4%** and wins **9 out of 12** origins.  See `validation/validate_bike_daily.py` in the FLAIR repository for the full benchmark.""",
+A single train/test split is noisy.  For a proper rolling-origin evaluation across 12 forecast origins (covering year 2 of the dataset) FLAIR + exog reduces MASE by **−8.9%** and wins **10 out of 12** origins.  See `validation/validate_bike_daily.py` in the FLAIR repository for the full benchmark.""",
         cell_id="metrics-note",
     ),
     md(
@@ -300,15 +300,15 @@ print(f"MASE — noise exog:  {mase_noise:.4f}  ({(mase_noise / mase_no - 1) * 1
 
 **Backward compatibility**
 
-`X_hist=None` (the default) is byte-identical to the v0.4.x behavior.  You can drop the new arguments into existing code without changing any other output.
+`X_hist=None` (the default) is byte-identical to a call without the exog arguments.  You can drop the new arguments into existing code without changing any other output.
 
 **Limitation: coarse temporal resolution**
 
-`X_hist` and `X_future` are aggregated to the per-period (Level) timescale via period mean.  Intra-period variation in the covariates — for example, hourly temperature within a daily period — is dropped by design.  Use cases that require sub-period covariate effects (e.g. hour-by-hour electricity load reacting to hour-by-hour temperature) are a known non-goal of v0.5.0.
+`X_hist` and `X_future` are aggregated to the per-period (Level) timescale via period mean.  Intra-period variation in the covariates — for example, hourly temperature within a daily period — is dropped by design.  Use cases that require sub-period covariate effects (e.g. hour-by-hour electricity load reacting to hour-by-hour temperature) are a known non-goal of the current design.
 
 **Failure mode: noise**
 
-In the noise control above, the MASE inflation should be **well under 5%** on average; in the rolling-origin benchmark it averages **+0.93%**.  This is graceful degradation, not a hard guarantee — adversarial small-sample setups can occasionally shift the median forecast more than that.""",
+In the noise control above, the MASE inflation should be **well under 5%** on average; in the rolling-origin benchmark it averages **+0.39%**.  This is graceful degradation, not a hard guarantee — adversarial small-sample setups can occasionally shift the median forecast more than that.""",
         cell_id="tips",
     ),
     md(

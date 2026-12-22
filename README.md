@@ -17,8 +17,8 @@ Zero hyperparameters. One SVD. CPU only.
 > **Paper:** *Don't Learn the Shape: Forecasting Periodic Time Series by Rank-1 Decomposition* — Takato Honda, 2026.
 > [arXiv:2605.07222](https://arxiv.org/abs/2605.07222) · [PDF](https://arxiv.org/pdf/2605.07222) · If you use FLAIR in your research, please [cite the paper](#citation).
 
-- **#1 on [Chronos Benchmark II](https://github.com/amazon-science/chronos-forecasting)** (25 zero-shot datasets). Agg. Rel. MASE **0.678**, Rel. WQL **0.716** — beats AutoARIMA (0.742) by 3.5%
-- **Matches PatchTST on [GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval)** (97 configs, 23 datasets). relMASE **0.838** (beats PatchTST 0.849), relCRPS **0.587** (ties PatchTST)
+- **[Chronos Benchmark II](https://github.com/amazon-science/chronos-forecasting)** (27 zero-shot datasets): Agg. Rel. MASE **0.844**, Rel. WQL **0.707** with no pretraining. Level with Chronos-Bolt-Tiny on MASE (0.845); ahead of AutoTheta (0.859), AutoARIMA (0.869) and AutoETS (0.943)
+- **Ahead of PatchTST on [GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval)** (97 configs, 23 datasets): relMASE **0.830** (PatchTST 0.849), relCRPS **0.583** (PatchTST 0.587)
 - **~1000 lines of pure NumPy/SciPy**. No deep learning, no foundation models, no GPU.
 
 ## Table of Contents
@@ -110,43 +110,53 @@ pip install .
 | `Q` / `QE` / `QS` | 4 | Quarterly | 4 |
 | `A` / `Y` / `YE` | 1 | Annual | — |
 
-BIC on the SVD spectrum selects the period that best supports a rank-1 structure. A P=1 null model (mean + noise) competes with every periodic candidate under the same BIC, so FLAIR rejects periodicity when the rank-1 fit does not justify the extra Shape parameters.
+BIC on the SVD spectrum selects the period that best supports a rank-1 structure. Candidates are compared by BIC per observation, so the choice does not depend on the units of the series. A P=1 null model (mean + noise) competes with every periodic candidate under the same BIC, so FLAIR rejects periodicity when the rank-1 fit does not justify the extra Shape parameters.
 
 ## How It Works
 
-1. **MDL Period Selection**: BIC on SVD spectrum selects the primary period P from calendar candidates. A P=1 null model (mean + noise) tests whether periodicity exists at all
-2. **Reshape** the series into a (P × n_complete) matrix. Dynamic DoF guard (n_train >= 2p) ensures the Ridge fit is stable
-3. **Shape** = frozen global average of within-period proportions from the last K=2 periods
-4. **Level** = period totals, denoised by Gavish-Donoho 2014 optimal Frobenius shrinkage (reuses the BIC SVD, no extra matrix decomposition)
-5. **Shape₂** = secondary periodic pattern in Level, estimated as `w × raw + (1−w) × prior`, where `w = nc₂/(nc₂+cp)`. The prior is selected by BIC: first harmonic (2 params) when justified, flat (0 params) otherwise. Level is deseasonalized by dividing by Shape₂
-6. **Ridge** on deseasonalized Level: Box-Cox → prior-centered reparameterization (random-walk prior) → intercept + trend + lags → LOOCV soft-average
-7. **Stochastic Level paths**: bootstrap of LOOCV residuals, scaled by LWCP leverages per horizon step
-8. **Phase noise**: scenario-coherent column sampling from the rank-1 residual matrix, with James-Stein per-phase bias shrinkage and horizon-adaptive deflation. Combined with Level paths: `sample = Level_path × Shape × (1 + phase_noise)`
+1. **MDL Period Selection**: BIC per observation on the SVD spectrum selects the primary period P from calendar candidates. A P=1 null model (mean + noise) tests whether periodicity exists at all
+2. **Location shift**: the series is shifted by `max(c × std − min, 0)`, with `c` chosen from a fixed grid (0.01 to 10) as the value that brings the period-folded matrix closest to rank one. A multiplicative series keeps a shift near zero; an additive seasonal pattern gets a large one. The shift scales with the data, so it does not depend on units
+3. **Reshape** the series into a (P × n_complete) matrix. Dynamic DoF guard (n_train >= 2p) ensures the Ridge fit is stable
+4. **Shape** = frozen average of within-period proportions over the last K periods. K is read from the variogram of the proportions, `D_h = mean ‖p_c − p_{c−h}‖²`: it is the smallest minimiser of `B(K) = (1/K) Σ_{k≤K} D_k − (1/K²) Σ_{d<K} (K−d) D_d`, the expected error of a K-period average against the next period. A stable Shape gets a long window, a drifting Shape a short one (K ≤ 50; K = 2 with fewer than 3 periods)
+5. **Level** = period totals, denoised by Gavish-Donoho 2014 optimal Frobenius shrinkage (reuses the singular values from the shift selection, no extra matrix decomposition)
+6. **Shape₂** = secondary periodic pattern in Level, estimated as `w × raw + (1−w) × prior`, where `w = nc₂/(nc₂+cp)`. The prior is selected by BIC: first harmonic (2 params) when justified, flat (0 params) otherwise. Level is deseasonalized by dividing by Shape₂
+7. **Ridge** on deseasonalized Level: Box-Cox → prior-centered reparameterization (random-walk prior) → intercept + trend + lags → LOOCV soft-average
+8. **Stochastic Level paths**: bootstrap of LOOCV residuals, scaled by LWCP leverages per horizon step
+9. **Phase noise**: scenario-coherent column sampling from the rank-1 residual matrix. Residuals are centred per phase, so the noise carries spread only and does not move the frozen Shape, and they are deflated with the horizon. Combined with Level paths: `sample = Level_path × Shape × (1 + phase_noise)`
+10. **Support**: samples are clipped to `[floor, recent max + recent range]`. The floor is 0 for a non-negative series, so a declining series can go below its past minimum; a series with negative values gets the lower of its global minimum and `recent min − recent range`
 
 ## Benchmark Results
 
-### Chronos Benchmark II (25 zero-shot datasets)
+### Chronos Benchmark II (27 zero-shot datasets)
 
-Evaluated on the [Chronos](https://github.com/amazon-science/chronos-forecasting) Benchmark II protocol (Ansari et al., 2024). Agg. Relative Score = geometric mean of (method / Seasonal Naive) per dataset. Lower is better.
+Evaluated as the [Chronos](https://github.com/amazon-science/chronos-forecasting) authors score the zero-shot benchmark (Ansari et al., 2024): the datasets, horizons and metrics of their `zero-shot.yaml`, with `n_samples=200`. Agg. Relative Score = geometric mean of (method / Seasonal Naive) per dataset. Lower is better.
 
 <p align="center">
   <img src="assets/fig_chronos.png" alt="Chronos Benchmark" width="85%">
 </p>
 
-| Rank | Model | Params | Agg. Rel. MASE | Agg. Rel. WQL | GPU |
-|:----:|-------|--------|:--------------:|:-------------:|:---:|
-| **1** | **FLAIR** | **0 HP** | **0.678** | **0.716** | **No** |
-| 2 | Chronos-Bolt-Base | 205M | 0.791 | — | Yes |
-| 3 | Moirai-Base | 311M | 0.812 | — | Yes |
-| 4 | AutoARIMA | — | 0.865 | 0.742 | No |
-| 5 | Chronos-T5-Small | 46M | 0.830 | — | Yes |
-| 6 | Seasonal Naive | — | 1.000 | 1.000 | No |
+| Model | Params | Agg. Rel. MASE | Agg. Rel. WQL | Pretrained |
+|-------|--------|:--------------:|:-------------:|:----------:|
+| Chronos-Bolt-Base | 205M | 0.791 | 0.624 | Yes |
+| Chronos-T5-Base | 200M | 0.816 | 0.642 | Yes |
+| Chronos-Bolt-Small | 48M | 0.819 | 0.636 | Yes |
+| Chronos-T5-Large | 710M | 0.821 | 0.650 | Yes |
+| Chronos-Bolt-Mini | 21M | 0.822 | 0.644 | Yes |
+| Chronos-T5-Small | 46M | 0.830 | 0.665 | Yes |
+| Chronos-T5-Mini | 20M | 0.841 | 0.689 | Yes |
+| **FLAIR** | **0 HP** | **0.844** | **0.707** | **No** |
+| Chronos-Bolt-Tiny | 9M | 0.845 | 0.668 | Yes |
+| AutoTheta | — | 0.859 | 0.793 | No |
+| AutoARIMA | — | 0.869 | 0.741 | No |
+| Chronos-T5-Tiny | 8M | 0.870 | 0.711 | Yes |
+| AutoETS | — | 0.943 | 0.814 | No |
+| Seasonal Naive | — | 1.000 | 1.000 | No |
 
-Baseline results from [autogluon/fev](https://github.com/autogluon/fev) and [amazon-science/chronos-forecasting](https://github.com/amazon-science/chronos-forecasting).
+Chronos and Seasonal Naive results are the files published in [amazon-science/chronos-forecasting](https://github.com/amazon-science/chronos-forecasting) (`scripts/evaluation/results`). AutoARIMA, AutoETS and AutoTheta are the results published in [autogluon/fev](https://github.com/autogluon/fev) (`benchmarks/chronos_zeroshot`). Without any pretraining, FLAIR sits between Chronos-T5-Mini and Chronos-Bolt-Tiny on MASE; on WQL every pretrained model except Chronos-T5-Tiny is ahead.
 
 ### GIFT-Eval (97 configs, 23 datasets)
 
-[GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval). 7 domains, short/medium/long horizons, 53 non-agentic methods (no test leakage):
+[GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval). 7 domains, short/medium/long horizons. The FLAIR row is measured with the official evaluation code (see `examples/gift_eval_reproduction.py`):
 
 <p align="center">
   <img src="assets/fig_benchmark.png" alt="GIFT-Eval Benchmark" width="100%">
@@ -155,11 +165,10 @@ Baseline results from [autogluon/fev](https://github.com/autogluon/fev) and [ama
 | Model | Type | relMASE | relCRPS | Params | GPU |
 |-------|------|:-------:|:-------:|:------:|:---:|
 | Chronos-Bolt-Base | Foundation | 0.808 | 0.574 | 205M | Yes |
-| **FLAIR** | **Statistical** | **0.838** | **0.587** | **0 HP** | **No** |
+| **FLAIR** | **Statistical** | **0.830** | **0.583** | **0 HP** | **No** |
 | PatchTST | Deep Learning | 0.849 | 0.587 | ~1M | Yes |
 | Chronos-Large | Foundation | 0.870 | 0.647 | 710M | Yes |
 | Moirai-Large | Foundation | 0.875 | 0.599 | 311M | Yes |
-| TimesFM | Foundation | 0.889 | 0.635 | 200M | Yes |
 | Chronos-Small | Foundation | 0.892 | 0.663 | 46M | Yes |
 | iTransformer | Deep Learning | 0.893 | 0.620 | ~5M | Yes |
 | TFT | Deep Learning | 0.915 | 0.605 | ~10M | Yes |
@@ -167,13 +176,14 @@ Baseline results from [autogluon/fev](https://github.com/autogluon/fev) and [ama
 | Seasonal Naive | Baseline | 1.000 | 1.000 | 0 | No |
 | DLinear | Deep Learning | 1.061 | 0.846 | ~0.1M | Yes |
 | AutoARIMA | Statistical | 1.074 | 0.912 | ~5 | No |
+| TimesFM | Foundation | 1.077 | 0.680 | 200M | Yes |
 | AutoTheta | Statistical | 1.090 | 1.244 | ~5 | No |
 | DeepAR | Deep Learning | 1.343 | 0.853 | ~10M | Yes |
 | Prophet | Statistical | 1.540 | 1.061 | ~20 | No |
 
 ### Long-term Forecasting (8 datasets)
 
-Standard benchmark from PatchTST, iTransformer, DLinear, Autoformer. Channel-independent (univariate) evaluation. MSE on StandardScaler-normalized data. Horizons: {96, 192, 336, 720}.
+Standard benchmark from PatchTST, iTransformer, DLinear, Autoformer. Channel-independent (univariate) evaluation. MSE on StandardScaler-normalized data. Horizons: {96, 192, 336, 720}. The FLAIR column was measured with v0.6.0 and has not been re-run with the current version.
 
 Average MSE across all 4 horizons:
 
@@ -250,7 +260,7 @@ for series, X_h, X_f in dataset:
 FLAIR accepts an arbitrary number of per-step exogenous columns. The columns are z-scored using training-window statistics, aggregated to the per-period (Level) timescale via period mean, and appended directly to the Level Ridge feature matrix. **No new hyperparameters, no model selection** — the existing LOOCV soft-averaged Ridge inside `_ridge_sa` handles regularization, so noise covariates are naturally damped without any explicit gating step. "One Ridge" is preserved.
 
 - **Recommended setup**: at least a few dozen complete periods of training data (e.g. 60–90 days for daily exog, 60+ days for hourly exog) for stable coefficient estimates.
-- **Validated improvements**: see `validation/` for rolling-origin benchmarks. UCI Bike Sharing daily: MASE −9.4% (9/12 origins win). Jena Climate hourly: MASE −15.5% (19/24 origins win).
+- **Validated improvements**: see `validation/` for rolling-origin benchmarks. UCI Bike Sharing daily: MASE −8.9% (10/12 origins win). Jena Climate hourly: MASE −18.7% (20/24 origins win).
 - **Graceful degradation**: passing pure-noise exog inflates MASE by less than 1% on average, with bounded worst-case behavior.
 - **Limitation**: exog is coupled to the Level (per-period) factor only. Intra-period variation in `X` (e.g. hourly temperature within a daily period) is collapsed by the period mean and is not captured.
 
@@ -269,9 +279,10 @@ FLAIR applies the **Minimum Description Length** principle at every scale:
 
 | Scale | Mechanism | MDL Role |
 |-------|-----------|----------|
-| Period P | BIC on SVD spectrum + P=1 null | Select simplest rank-1 structure or reject periodicity |
+| Period P | BIC per observation on SVD spectrum + P=1 null | Select simplest rank-1 structure or reject periodicity |
+| Location shift | Smallest rank-1 residual over a std-relative grid | Choose between a multiplicative and an additive reading |
 | Rank-1 σ₁ | Gavish-Donoho shrinkage | Minimax-optimal denoising of the leading singular value |
-| Shape | Frozen K-period average | Structural (not learned), cannot overfit |
+| Shape | Frozen K-period average, K from the variogram | Structural (not learned), cannot overfit |
 | Shape₂ | BIC-gated shrinkage | BIC selects prior: harmonic (2 params) vs flat (0 params) |
 | Ridge α | LOOCV soft-average | Select model complexity via cross-validation |
 | DoF guard | n_train >= 2p | Ensures LOOCV leverage stability |

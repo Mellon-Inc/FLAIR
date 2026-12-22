@@ -14,12 +14,12 @@
 
 ハイパーパラメータ 0。SVD 1回。CPU のみ。
 
-> **論文:** *Don't Learn the Shape: Forecasting Periodic Time Series by Rank-1 Decomposition* — Takato Honda, 2026.
-> [arXiv:2605.07222](https://arxiv.org/abs/2605.07222) · [PDF](https://arxiv.org/pdf/2605.07222) · 研究で FLAIR を使用される際は [Citation](#citation) の引用をお願いします。
+> **論文:** *Don't Learn the Shape: Forecasting Periodic Time Series by Rank-1 Decomposition* (Takato Honda, 2026)
+> [arXiv:2605.07222](https://arxiv.org/abs/2605.07222) · [PDF](https://arxiv.org/pdf/2605.07222) · 研究で FLAIR を使うときは、[Citation](#citation) の論文を引用してください。
 
-- **[Chronos Benchmark II](https://github.com/amazon-science/chronos-forecasting) で第1位** (25データセット・ゼロショット). Agg. Rel. MASE **0.678**, Rel. WQL **0.716** — AutoARIMA (0.742) を3.5%上回る
-- **[GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval) でPatchTSTに匹敵** (97構成, 23データセット). relMASE **0.838** (PatchTST 0.849に勝利), relCRPS **0.587** (PatchTSTと同値)
-- **Python 約1000行・NumPy/SciPy のみ**。深層学習なし、基盤モデルなし、GPU 不要
+- **[Chronos Benchmark II](https://github.com/amazon-science/chronos-forecasting)**（ゼロショット 27 データセット）: 事前学習なしで Agg. Rel. MASE **0.844**、Rel. WQL **0.707**。MASE は Chronos-Bolt-Tiny (0.845) と並び、AutoTheta (0.859)、AutoARIMA (0.869)、AutoETS (0.943) より低い
+- **[GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval) で PatchTST より良い値**（97 構成、23 データセット）: relMASE **0.830** (PatchTST 0.849)、relCRPS **0.583** (PatchTST 0.587)
+- **NumPy/SciPy だけで約 1000 行**。深層学習なし、基盤モデルなし、GPU 不要
 
 ## 目次
 
@@ -37,7 +37,7 @@
 
 ## パイプライン
 
-FLAIR は時系列をその主周期で行列に変形し、*何が起きるか*（Level）と*どう起きるか*（Shape）を分離します：
+FLAIR は時系列を主周期で行列に並べ替え、*何が起きるか*（Level）と*どう起きるか*（Shape）を分けます：
 
 ```
 y(位相, 周期) = Level(周期) × Shape(位相)
@@ -47,7 +47,7 @@ y(位相, 周期) = Level(周期) × Shape(位相)
   <img src="assets/fig_pipeline.png" alt="FLAIR Pipeline" width="100%">
 </p>
 
-Shape は構造的なもの（学習されない）なので、過学習しません。Level は圧縮された滑らかな系列（P個の値の代わりに1周期あたり1つの値）を Ridge 回帰で予測します。2つの圧縮が同時に働きます: P個の位相を加算してノイズが ~√P 倍低減し、予測ステップ数が H から ⌈H/P⌉ に減少します。
+Shape は学習しない構造的な量なので、過学習しません。Level は、P 個の値を 1 周期につき 1 つの値に圧縮した滑らかな系列で、Ridge 回帰で予測します。このとき 2 つの圧縮が同時に働きます。P 個の位相を 1 つの Level 値に合計するとノイズが約 √P 分の 1 に減り、Level の予測に必要な再帰ステップは H 回から ⌈H/P⌉ 回に減ります。
 
 ## クイックスタート
 
@@ -97,104 +97,116 @@ pip install .
 | 周波数文字列 | 周期 | 意味 | MDL候補 |
 |:-----------:|:----:|------|:-------:|
 | `S` | 60 | 秒 | 60 |
-| `T` | 60 | 分 | 60 |
+| `T` / `min` | 60 | 分 | 60 |
 | `5T` | 12 | 5分 | 12, 288 |
 | `10T` | 6 | 10分 | 6, 144 |
 | `15T` | 4 | 15分 | 4, 96 |
+| `30T` / `30min` | 48 | 30分 | 48, 336 |
 | `10S` | 6 | 10秒 | 6, 360 |
-| `H` | 24 | 時間 | 24, 168 |
+| `H` / `h` | 24 | 毎時 | 24, 168 |
 | `D` | 7 | 日次 | 7, 365 |
 | `W` | 52 | 週次 | 52 |
-| `M` | 12 | 月次 | 12 |
-| `Q` | 4 | 四半期 | 4 |
-| `A` / `Y` | 1 | 年次 | — |
+| `M` / `ME` / `MS` | 12 | 月次 | 12 |
+| `Q` / `QE` / `QS` | 4 | 四半期 | 4 |
+| `A` / `Y` / `YE` | 1 | 年次 | — |
 
-複数の候補がある場合、FLAIR は SVD スペクトルに対する BIC（MDL原理）を使って、rank-1 構造を最もよく支持する周期を選択します。
+SVD スペクトルに対する BIC で、rank-1 構造が最もよく当てはまる周期を選びます。候補どうしは 1 観測あたりの BIC で比べるので、選ばれる周期は系列の単位に左右されません。P=1 の帰無モデル（平均 + ノイズ）も、同じ BIC で周期的な候補と比べます。rank-1 の当てはまりが Shape のパラメータの増加に見合わないとき、FLAIR は周期性を採用しません。
 
 ## アルゴリズム詳細
 
-1. **MDL 周期選択**: SVD スペクトルの BIC でカレンダー候補から主周期 P を選択
-2. **行列変形**: 系列を (P × n_complete) 行列にリシェイプ
-3. **Shape₁** = コンテキストごとの Dirichlet 事後平均 (`context = period_index % C`)。データが少ない場合はグローバル平均に縮約
-4. **Level** = 周期合計
-5. **Shape₂** = Level の二次周期パターン。`w × 生の比率 + (1−w) × 事前分布` で推定（`w = nc₂/(nc₂+cp)`）。事前分布は BIC で選択: 第1高調波（2パラメータ）vs フラット（0パラメータ）。Level を Shape₂ で割って季節除去
-6. **Ridge 回帰**: 季節除去済み Level に対して Box-Cox → NLinear → 切片 + トレンド + ラグ → GCV ソフト平均
-7. **確率的 Level パス**: LOO残差を再帰予測に注入。誤差が Ridge のラグダイナミクスを通じて自然に伝播。平均回帰する系列は飽和、ランダムウォーク系列は √step で成長。スケーリング公式不要
-8. **位相ノイズ**: SVD残差量子点 E = M − fitted から位相固有の相対ノイズを取得。シナリオ整合的にサンプリングし、同一予測ステップ内の全位相が1つの履歴周期の残差パターンを共有し、位相間相関を保存。Level パスと合成: `sample = Level_path × Shape₁ × (1 + phase_noise)`
+1. **MDL 周期選択**: SVD スペクトルに対する 1 観測あたりの BIC で、カレンダーから決まる候補の中から主周期 P を選びます。P=1 の帰無モデル（平均 + ノイズ）で、周期性がそもそもあるかどうかも判定します
+2. **位置シフト**: 系列を `max(c × std − min, 0)` だけずらします。`c` は固定の格子（0.01〜10）の中から、周期で折りたたんだ行列が rank 1 に最も近くなる値を選びます。乗法的な系列ではシフトはほぼ 0 のままで、加法的な季節パターンでは大きなシフトになります。シフトはデータの大きさに比例するので、単位に左右されません
+3. **行列変形**: 系列を (P × n_complete) の行列に並べ替えます。動的な自由度ガード（n_train >= 2p）で、Ridge の当てはめを安定させます
+4. **Shape** = 直近 K 周期の周期内比率を平均し、固定したもの。K は、比率のバリオグラム `D_h = mean ‖p_c − p_{c−h}‖²` から決めます。K 周期の平均と次の周期との誤差の期待値 `B(K) = (1/K) Σ_{k≤K} D_k − (1/K²) Σ_{d<K} (K−d) D_d` を最小にする K のうち、最も小さいものです。Shape が安定している系列では窓が長く、Shape がずれていく系列では短くなります（K ≤ 50。周期が 3 つ未満なら K = 2）
+5. **Level** = 周期ごとの合計。Gavish-Donoho (2014) の最適 Frobenius 縮小でノイズを除きます（シフトの選択で得た特異値を再利用するので、行列分解は追加しません）
+6. **Shape₂** = Level に現れる二次の周期パターン。`w × raw + (1−w) × prior`（`w = nc₂/(nc₂+cp)`）で推定します。prior は BIC で選びます。第 1 高調波（2 パラメータ）が BIC で正当化されるときはそれを使い、そうでなければフラット（0 パラメータ）にします。Level を Shape₂ で割って季節性を除きます
+7. **Ridge**（季節性を除いた Level に適用）: Box-Cox → prior を中心にした再パラメータ化（ランダムウォークの prior）→ 切片 + トレンド + ラグ → LOOCV ソフト平均
+8. **確率的な Level パス**: LOOCV 残差のブートストラップ。予測ステップごとに LWCP のレバレッジでスケールします
+9. **位相ノイズ**: rank-1 残差行列から、過去の 1 周期分の列をまとめてサンプリングします（scenario-coherent）。残差は位相ごとに中心化するので、ノイズはばらつきだけを表し、固定した Shape を動かしません。残差はホライゾンに応じて縮めます。Level パスと合成します: `sample = Level_path × Shape × (1 + phase_noise)`
+10. **値域**: サンプルを `[floor, 直近の最大値 + 直近のレンジ]` にクリップします。非負の系列では floor は 0 なので、減少していく系列は過去の最小値より下まで予測できます。負の値を含む系列の floor は、全期間の最小値と「直近の最小値 − 直近のレンジ」のうち小さいほうです
 
 ## ベンチマーク結果
 
-### Chronos Benchmark II (25データセット・ゼロショット)
+### Chronos Benchmark II（ゼロショット 27 データセット）
 
-[Chronos](https://github.com/amazon-science/chronos-forecasting) Benchmark II プロトコル (Ansari et al., 2024) で評価。Agg. Relative Score = データセットごとの (手法 / Seasonal Naive) の幾何平均。低いほど良い。
+[Chronos](https://github.com/amazon-science/chronos-forecasting) の著者によるゼロショットベンチマークの評価方法 (Ansari et al., 2024) に従いました。データセット、ホライゾン、指標は `zero-shot.yaml` のとおりで、`n_samples=200` です。Agg. Relative Score は、データセットごとの (手法 / Seasonal Naive) の幾何平均です。低いほど良い値です。
 
 <p align="center">
   <img src="assets/fig_chronos.png" alt="Chronos Benchmark" width="85%">
 </p>
 
-| 順位 | モデル | パラメータ数 | Agg. Rel. MASE | GPU |
-|:----:|--------|:-----------:|:--------------:|:---:|
-| **1** | **FLAIR** | **~6** | **0.696** | **不要** |
-| 2 | Chronos-Bolt-Base | 205M | 0.791 | 要 |
-| 3 | Moirai-Base | 311M | 0.812 | 要 |
-| 4 | Chronos-T5-Base | 200M | 0.816 | 要 |
-| 5 | Chronos-Bolt-Small | 48M | 0.819 | 要 |
-| 6 | Chronos-T5-Large | 710M | 0.821 | 要 |
-| 7 | Chronos-T5-Small | 46M | 0.830 | 要 |
-| 8 | AutoARIMA | — | 0.865 | 不要 |
-| 9 | Chronos-T5-Tiny | 8M | 0.870 | 要 |
-| 10 | TimesFM | 200M | 0.879 | 要 |
-| 11 | AutoETS | — | 0.937 | 不要 |
-| 12 | Seasonal Naive | — | 1.000 | 不要 |
+| モデル | パラメータ数 | Agg. Rel. MASE | Agg. Rel. WQL | 事前学習 |
+|--------|:-----------:|:--------------:|:-------------:|:--------:|
+| Chronos-Bolt-Base | 205M | 0.791 | 0.624 | あり |
+| Chronos-T5-Base | 200M | 0.816 | 0.642 | あり |
+| Chronos-Bolt-Small | 48M | 0.819 | 0.636 | あり |
+| Chronos-T5-Large | 710M | 0.821 | 0.650 | あり |
+| Chronos-Bolt-Mini | 21M | 0.822 | 0.644 | あり |
+| Chronos-T5-Small | 46M | 0.830 | 0.665 | あり |
+| Chronos-T5-Mini | 20M | 0.841 | 0.689 | あり |
+| **FLAIR** | **0 HP** | **0.844** | **0.707** | **なし** |
+| Chronos-Bolt-Tiny | 9M | 0.845 | 0.668 | あり |
+| AutoTheta | — | 0.859 | 0.793 | なし |
+| AutoARIMA | — | 0.869 | 0.741 | なし |
+| Chronos-T5-Tiny | 8M | 0.870 | 0.711 | あり |
+| AutoETS | — | 0.943 | 0.814 | なし |
+| Seasonal Naive | — | 1.000 | 1.000 | なし |
 
-ベースライン結果: [autogluon/fev](https://github.com/autogluon/fev)、[amazon-science/chronos-forecasting](https://github.com/amazon-science/chronos-forecasting)。FLAIR は Chronos-T5-Small (46Mパラメータ) に対して **25データセット中14個**で上回ります。
+Chronos と Seasonal Naive の値は、[amazon-science/chronos-forecasting](https://github.com/amazon-science/chronos-forecasting) が公開している結果ファイル (`scripts/evaluation/results`) のものです。AutoARIMA、AutoETS、AutoTheta は [autogluon/fev](https://github.com/autogluon/fev) が公開している結果 (`benchmarks/chronos_zeroshot`) です。FLAIR は事前学習なしで、MASE では Chronos-T5-Mini と Chronos-Bolt-Tiny の間に入ります。WQL では、Chronos-T5-Tiny を除く事前学習モデルのほうが良い値です。
 
-### GIFT-Eval (97構成, 23データセット)
+### GIFT-Eval（97 構成、23 データセット）
 
-[GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval). 7ドメイン、short/medium/long ホライゾン、53手法（非agentic、テストデータ漏洩なし）：
+[GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval)。7 ドメイン、short/medium/long のホライゾン。FLAIR の行は公式の評価コードで測った値です（`examples/gift_eval_reproduction.py` を参照）：
 
 <p align="center">
   <img src="assets/fig_benchmark.png" alt="GIFT-Eval Benchmark" width="100%">
 </p>
 
-| モデル | タイプ | relMASE | relCRPS | GPU |
-|--------|--------|:-------:|:-------:|:---:|
-| **FLAIR** | **統計** | **0.857** | **0.610** | **不要** |
-| PatchTST | 深層学習 | 0.849 | 0.587 | 要 |
-| Moirai-large | 基盤モデル | 0.875 | 0.599 | 要 |
-| iTransformer | 深層学習 | 0.893 | 0.620 | 要 |
-| TFT | 深層学習 | 0.915 | 0.605 | 要 |
-| N-BEATS | 深層学習 | 0.938 | 0.816 | 要 |
-| SeasonalNaive | ベースライン | 1.000 | 1.000 | 不要 |
-| AutoARIMA | 統計 | 1.074 | 0.912 | 不要 |
-| Prophet | 統計 | 1.540 | 1.061 | 不要 |
+| モデル | タイプ | relMASE | relCRPS | パラメータ数 | GPU |
+|--------|--------|:-------:|:-------:|:-----------:|:---:|
+| Chronos-Bolt-Base | 基盤モデル | 0.808 | 0.574 | 205M | 要 |
+| **FLAIR** | **統計** | **0.830** | **0.583** | **0 HP** | **不要** |
+| PatchTST | 深層学習 | 0.849 | 0.587 | ~1M | 要 |
+| Chronos-Large | 基盤モデル | 0.870 | 0.647 | 710M | 要 |
+| Moirai-Large | 基盤モデル | 0.875 | 0.599 | 311M | 要 |
+| Chronos-Small | 基盤モデル | 0.892 | 0.663 | 46M | 要 |
+| iTransformer | 深層学習 | 0.893 | 0.620 | ~5M | 要 |
+| TFT | 深層学習 | 0.915 | 0.605 | ~10M | 要 |
+| N-BEATS | 深層学習 | 0.938 | 0.816 | ~10M | 要 |
+| Seasonal Naive | ベースライン | 1.000 | 1.000 | 0 | 不要 |
+| DLinear | 深層学習 | 1.061 | 0.846 | ~0.1M | 要 |
+| AutoARIMA | 統計 | 1.074 | 0.912 | ~5 | 不要 |
+| TimesFM | 基盤モデル | 1.077 | 0.680 | 200M | 要 |
+| AutoTheta | 統計 | 1.090 | 1.244 | ~5 | 不要 |
+| DeepAR | 深層学習 | 1.343 | 0.853 | ~10M | 要 |
+| Prophet | 統計 | 1.540 | 1.061 | ~20 | 不要 |
 
-### Long-term Forecasting (8データセット)
+### Long-term Forecasting（8 データセット）
 
-PatchTST、iTransformer、DLinear、Autoformer の標準ベンチマーク。チャネル独立（単変量）評価。StandardScaler正規化データのMSE。ホライゾン: {96, 192, 336, 720}。
+PatchTST、iTransformer、DLinear、Autoformer で使われている標準ベンチマークです。チャネル独立（単変量）で評価し、StandardScaler で正規化したデータの MSE を測ります。ホライゾンは {96, 192, 336, 720} です。FLAIR の列は v0.6.0 で測った値で、現在のバージョンでは測り直していません。
 
-4ホライゾンの平均MSE：
+4 ホライゾンの平均 MSE：
 
 | データセット | FLAIR | iTransformer | PatchTST | DLinear | GPU要否 |
 |-------------|:-----:|:------------:|:--------:|:-------:|:------:|
-| **ETTh2** | **0.366** | 0.383 | 0.387 | 0.559 | **不要** |
-| **ETTm2** | **0.257** | 0.288 | 0.281 | 0.350 | **不要** |
-| **Weather** | **0.248** | 0.258 | 0.259 | 0.265 | **不要** |
-| ECL | 0.215 | **0.178** | 0.205 | 0.212 | 要 |
-| Traffic | 0.434 | **0.428** | 0.481 | 0.625 | 要 |
-| ETTh1 | 0.591 | **0.454** | 0.469 | 0.456 | 要 |
-| ETTm1 | 0.511 | 0.407 | **0.387** | 0.403 | 要 |
-| Exchange | 0.815 | 0.360 | 0.366 | **0.354** | 要 |
+| **ETTh2** | **0.367** | 0.383 | 0.387 | 0.559 | **不要** |
+| **ETTm2** | **0.246** | 0.288 | 0.281 | 0.350 | **不要** |
+| **Weather** | **0.258** | 0.258 | 0.259 | 0.265 | **不要** |
+| **Traffic** | **0.426** | 0.428 | 0.481 | 0.625 | **不要** |
+| ECL | 0.208 | **0.178** | 0.205 | 0.212 | 要 |
+| ETTh1 | 0.579 | **0.454** | 0.469 | 0.456 | 要 |
+| ETTm1 | 0.546 | 0.407 | **0.387** | 0.403 | 要 |
+| Exchange | 0.522 | 0.360 | 0.366 | **0.354** | 要 |
 
-FLAIR は **8データセット中3個**、**32個別設定中11個**で GPU Transformer を上回ります。周期性の明確なデータセットで精度が高く、非周期系列 (Exchange) では低くなります。
+FLAIR は **8 データセット中 4 つ**（ETTh2、ETTm2、Weather、Traffic）で、GPU で学習した Transformer を上回ります。周期性のはっきりしたデータセットで精度が高く、非周期的な系列 (Exchange) では低くなります。
 
-### なぜ FLAIR は動くのか？
+### なぜ FLAIR は機能するのか
 
-3つの圧縮が同時に作用します:
+3 つの圧縮が同時に働きます。
 
-1. **ノイズ低減**: P個の位相を1つの Level 値に加算することで、ノイズが ~√P 倍低減
-2. **ホライゾン圧縮**: Level の予測は H ステップではなく ⌈H/P⌉ ステップのみで済み、誤差蓄積を軽減
-3. **Shape は固定**: Shape は Dirichlet 事後分布であり学習パラメータではないため、過学習しない
+1. **ノイズ低減**: P 個の位相を 1 つの Level 値に合計すると、ノイズが約 √P 分の 1 に減ります
+2. **ホライゾン圧縮**: Level の予測は H ステップではなく ⌈H/P⌉ ステップで済み、誤差の蓄積が減ります
+3. **Shape は固定**: Shape は構造的な平均で、学習するパラメータではないので、過学習しません
 
 ## APIリファレンス
 
@@ -209,10 +221,10 @@ FLAIR は **8データセット中3個**、**32個別設定中11個**で GPU Tra
 | `freq` | str | 周波数文字列（[対応周波数表](#対応周波数)参照） |
 | `n_samples` | int | サンプルパス数（デフォルト: 200） |
 | `seed` | int or None | 再現性のための乱数シード（デフォルト: None） |
-| `X_hist` | array-like (n, k) または (n,) または None | `y` と同じ長さの履歴外生変数。`X_future` と同時に指定する必要があります |
-| `X_future` | array-like (horizon, k) または (horizon,) または None | 予測区間に対応する将来の外生変数。`X_hist` と同時に指定する必要があります |
+| `X_hist` | array-like (n, k) または (n,) または None | `y` と位置をそろえた過去の外生変数。`X_future` と一緒に指定します |
+| `X_future` | array-like (horizon, k) または (horizon,) または None | 予測区間に対応する将来の外生変数。`X_hist` と一緒に指定します |
 
-**戻り値**: `ndarray` shape `(n_samples, horizon)`。確率予測のサンプルパス
+**戻り値**: shape `(n_samples, horizon)` の `ndarray`。確率予測のサンプルパスです。
 
 ```python
 from flaircast import forecast
@@ -226,15 +238,15 @@ samples = forecast(y, horizon=24, freq='H',
                    X_hist=X_hist, X_future=X_future)
 ```
 
-`X_hist=None`（デフォルト）の場合、結果は外生引数を渡さない呼び出しと bit-identical です。
+`X_hist=None`（デフォルト）のとき、結果は外生変数の引数を渡さない呼び出しとビット単位で一致します。
 
 ### `FLAIR(freq, n_samples=200, seed=None)`
 
-クラスラッパー。同一周波数で複数系列を予測する場合に便利です。
+クラスラッパー。同じ周波数の系列をいくつも予測するときに便利です。
 
 | メソッド | 説明 |
 |---------|------|
-| `predict(y, horizon, n_samples=None, seed=None, X_hist=None, X_future=None)` | `forecast()` と同等、インスタンスのデフォルト値を使用 |
+| `predict(y, horizon, n_samples=None, seed=None, X_hist=None, X_future=None)` | `forecast()` と同じ。インスタンスのデフォルト値を使います |
 
 ```python
 from flaircast import FLAIR
@@ -245,43 +257,46 @@ for series, X_h, X_f in dataset:
 
 ### 外生変数
 
-FLAIR は任意の数の per-step 外生列を受け付けます。各列は訓練窓の統計量で z-score 正規化された後、期間平均で Level 時間スケールに集約され、Level Ridge の特徴行列に直接結合されます。**新しいハイパーパラメータも、モデル選択ステップもありません** ― `_ridge_sa` 内部の LOOCV ソフト平均 Ridge が正則化を担うため、ノイズ列は自然に減衰します。"One Ridge" の哲学はそのまま保たれます。
+FLAIR は、ステップごとの外生変数を何列でも受け取れます。各列を訓練窓の統計量で z-score に変換し、周期ごとの平均で Level の時間スケールにまとめてから、Level の Ridge の特徴行列にそのまま加えます。**新しいハイパーパラメータも、モデル選択もありません**。正則化は `_ridge_sa` の中の LOOCV ソフト平均 Ridge が担うので、明示的に選別する手順がなくても、ノイズにすぎない外生変数の影響は小さく抑えられます。"One Ridge" はそのままです。
 
-- **推奨設定**: 外生列の係数を安定推定するため、訓練窓には数十周期分のデータが望ましい (例: daily exog なら 60-90 日、hourly exog なら 60 日以上)
-- **検証済みの効果**: `validation/` に rolling-origin ベンチマークを収録。UCI Bike Sharing daily で MASE −9.4% (9/12 origin で勝ち)、Jena Climate hourly で MASE −15.5% (19/24 origin で勝ち)
-- **graceful degradation**: 純ノイズの外生を渡しても平均 MASE 悪化は 1% 未満、最悪ケースも bounded
-- **制約**: 外生は Level (周期単位) 因子のみに結合されます。周期内の `X` の変動 (例: 1 日周期の中での時間別気温) は期間平均で潰されます
+- **推奨する設定**: 係数を安定して推定できるよう、訓練データには少なくとも数十周期分を用意します（例: 日次の外生変数なら 60〜90 日、毎時の外生変数なら 60 日以上）
+- **検証した改善**: rolling-origin のベンチマークを `validation/` に置いています。UCI Bike Sharing（日次）で MASE −8.9%（12 origin 中 10 で改善）、Jena Climate（毎時）で MASE −18.7%（24 origin 中 20 で改善）
+- **ノイズを渡したときの劣化**: 純粋なノイズを外生変数として渡しても、MASE の悪化は平均 1% 未満で、最悪の場合の悪化にも上限があります
+- **制約**: 外生変数は Level（周期単位）の因子にだけ結び付きます。周期内での `X` の変動（例: 1 日周期の中での時間ごとの気温）は周期平均でならされ、予測に反映されません
 
-UCI Bike Sharing データセットでのエンドツーエンドの walkthrough: [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Mellon-Inc/FLAIR/blob/main/examples/exogenous_variables.ipynb)
+UCI Bike Sharing データセットを使った一通りの手順: [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Mellon-Inc/FLAIR/blob/main/examples/exogenous_variables.ipynb)
 
 ### 定数
 
 | 名前 | 説明 |
 |------|------|
 | `FREQ_TO_PERIOD` | 周波数文字列から主周期へのマッピング |
-| `FREQ_TO_PERIODS` | 周波数文字列からMDL候補周期リストへのマッピング |
+| `FREQ_TO_PERIODS` | 周波数文字列から MDL 候補周期へのマッピング |
 
 ## 設計原則
 
-FLAIR はあらゆるスケールで**最小記述長 (MDL)** 原理を適用します：
+FLAIR は、あらゆるスケールで**最小記述長 (MDL)** の原理を使います：
 
-| スケール | メカニズム | MDL の役割 |
-|---------|-----------|-----------|
-| 周期 P | SVD スペクトルの BIC | 最も単純な rank-1 構造を選択 |
-| Shape₁ | Dirichlet 縮約 | グローバル平均（最も単純な分布）に縮約 |
-| Shape₂ | BIC ゲート付き縮約 | 事前分布を BIC で選択: 高調波 (2パラメータ) vs フラット (0パラメータ) |
-| Ridge α | GCV ソフト平均 | 交差検証によるモデル複雑度の選択 |
+| スケール | 仕組み | MDL での役割 |
+|---------|--------|-------------|
+| 周期 P | SVD スペクトルに対する 1 観測あたりの BIC + P=1 の帰無モデル | 最も単純な rank-1 構造を選ぶか、周期性を採用しない |
+| 位置シフト | std に比例する格子の中で rank-1 残差が最小のもの | 乗法的な構造として扱うか、加法的な構造として扱うかを選ぶ |
+| Rank-1 σ₁ | Gavish-Donoho 縮小 | 第 1 特異値のミニマックス最適なノイズ除去 |
+| Shape | K 周期の平均を固定。K はバリオグラムから決める | 構造的（学習しない）なので過学習しない |
+| Shape₂ | BIC で切り替える縮小 | prior を BIC で選ぶ: 高調波（2 パラメータ）かフラット（0 パラメータ） |
+| Ridge α | LOOCV ソフト平均 | 交差検証でモデルの複雑さを選ぶ |
+| 自由度ガード | n_train >= 2p | LOOCV のレバレッジを安定させる |
 
 ## 制約事項
 
-- **非周期系列**: Level × Shape 分解は周期性がない場合に圧縮効果がありません（例: 為替レート）。専用の非周期モデルを使用してください
-- **間欠需要**: ゼロ率 >30% の系列は乗法構造と相性が悪いです。Croston 系の手法がより適切です
-- **外生変数の解像度は粗い**: `X_hist` / `X_future` は期間平均で Level 時間スケールに集約されます。周期内の変動 (例: 1日周期内の時間別気温) は構造的に保持されません
-- **短い系列**: 3完全周期未満の場合、P=1 に退化し（生の系列に対する単純な Ridge）、分解の恩恵を受けられません
+- **非周期的な系列**: 周期性がないとき（例: 為替レート）、Level × Shape の分解に圧縮の利点はありません。非周期的な系列向けのモデルを使ってください
+- **間欠需要**: ゼロが 30% を超える系列は、乗法的な構造に合いません。Croston 系の手法のほうが向いています
+- **外生変数の解像度が粗い**: `X_hist` / `X_future` は、周期ごとの平均で Level の時間スケールにまとめられます。周期内での変動（例: 1 日周期の中での時間ごとの天候）は、設計上、予測に使われません
+- **短い系列**: 完全な周期が 3 つ未満だと P=1 に退化します（元の系列をそのまま Ridge で予測します）
 
 ## Citation
 
-研究で FLAIR を使用される際は、以下を引用してください:
+研究で FLAIR を使うときは、次の論文を引用してください。
 
 ```bibtex
 @misc{honda2026flair,
