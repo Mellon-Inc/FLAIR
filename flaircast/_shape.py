@@ -8,8 +8,8 @@ Hosts the two Shape stages of the FLAIR pipeline:
   Dirichlet-Multinomial smoothing; the 97-configuration ablation
   showed this refinement is marginally harmful (−0.4 % relMASE,
   −0.9 % relCRPS) because the Prior-centered Ridge already captures
-  weekly structure via cross-period lags, so FLAIR uses one global
-  Shape with no context conditioning.
+  weekly structure via cross-period lags, so FLAIR uses one Shape
+  with no context conditioning.
 
 - `_compute_shape2` — Shape₂ (BIC-gated empirical Bayes shrinkage of a
   secondary periodic Level pattern, e.g. annual seasonality of a daily

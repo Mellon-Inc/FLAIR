@@ -38,13 +38,13 @@ uv run --with pandas python validation/validate_noise_robustness.py
 
 ## Results
 
-Rolling-origin MASE comparison (vanilla FLAIR vs FLAIR + exog):
+Rolling-origin MASE comparison (vanilla FLAIR vs FLAIR + exog), measured with flaircast 0.7.0:
 
 | Dataset | n_origins | vanilla MASE | +exog MASE | Δ% | wins |
 |---|---|---|---|---|---|
-| Bike Sharing daily | 12 | 1.178 | **1.067** | **−9.42%** | 9/12 |
-| Jena Climate (90-day train) | 24 | 1.043 | **0.881** | **−15.49%** | 19/24 |
-| Jena Climate (noise exog control) | 24 | 1.043 | 1.053 | +0.93% | — |
+| Bike Sharing daily | 12 | 1.160 | **1.057** | **−8.90%** | 10/12 |
+| Jena Climate (90-day train) | 24 | 1.022 | **0.831** | **−18.66%** | 20/24 |
+| Jena Climate (noise exog control) | 24 | 1.022 | 1.026 | +0.39% | — |
 
 The noise control confirms graceful degradation: passing pure-noise
 exogenous variables inflates MASE by less than 1% on average.

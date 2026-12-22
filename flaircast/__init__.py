@@ -6,8 +6,9 @@ WHAT (level) from HOW (shape) via period-aligned matrix reshaping.
     y(phase, period) = Level(period) × Shape(phase)
 
 Level is forecast by Ridge regression with LOOCV soft-average.
-Shape is the frozen average of within-period proportions from the
-last K=2 complete periods (no learning, no context conditioning).
+Shape is the frozen average of within-period proportions over the
+last K complete periods, with K read from the variogram of those
+proportions (no learning, no context conditioning).
 
 Secondary periodicity in Level is handled by Shape₂ deseasonalization:
 the proportional decomposition is applied recursively, with the raw
@@ -18,11 +19,12 @@ primary period selection.
 When data has fewer than 3 complete periods, FLAIR degenerates to
 P=1 (Ridge on raw series) — no separate fallback model needed.
 
-Prediction intervals via SVD Residual Quantiles: the residual matrix
-E = M − σ₁u₁v₁ᵀ gives phase-specific uncertainty, combined with
-Ridge LOO residuals scaled by √(recursive step) for horizon fan-out.
+Prediction intervals combine two sources.  Level paths are a bootstrap
+of the Ridge LOOCV residuals, widened per horizon step by the LWCP
+leverages.  Phase noise is sampled, one historical period per path,
+from the relative residuals of the Level × Shape fit, centred per phase.
 
-One SVD. Zero hyperparameters. No neural network. One code path.
+One Ridge. Zero hyperparameters. No neural network. One code path.
 
 Module map (paper section ↔ file):
 
@@ -39,6 +41,9 @@ Example:
     >>> samples = forecast(y, horizon=24, freq='H')
     >>> point = samples.mean(axis=0)
 
+    >>> from flaircast import forecast_many
+    >>> outs = forecast_many([y1, y2], horizon=24, freq='H')
+
     >>> from flaircast import FLAIR
     >>> model = FLAIR(freq='H')
     >>> samples = model.predict(y, horizon=24)
@@ -46,7 +51,7 @@ Example:
 
 from __future__ import annotations
 
-__version__ = "0.6.1"
+__version__ = "0.7.0"
 __all__ = ["FLAIR", "FREQ_TO_PERIOD", "FREQ_TO_PERIODS", "forecast", "forecast_many"]
 
 # Public API.
