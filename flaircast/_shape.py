@@ -34,7 +34,7 @@ from ._constants import (
     _PHASE_NOISE_K,
     _SHAPE_K,
 )
-from ._stack import Float, Index, Mask
+from ._stack import Float, Index, Mask, _dot
 
 
 def _compute_shape2(L: Float, cp: int) -> tuple[Float, Mask]:
@@ -101,10 +101,14 @@ def _shape_variogram(p: Float, max_lag: int) -> Float:
     """
     B, P, nc = p.shape
     D = np.empty((B, max_lag))
-    buf = np.empty((B, P, nc - 1))
+    buf = np.empty(B * P * (nc - 1))
     for h in range(1, max_lag + 1):
-        diff = np.subtract(p[:, :, h:], p[:, :, :-h], out=buf[:, :, : nc - h])
-        D[:, h - 1] = np.einsum("bpc,bpc->b", diff, diff) / (nc - h)
+        diff = buf[: B * P * (nc - h)].reshape(B, P, nc - h)
+        np.subtract(p[:, :, h:], p[:, :, :-h], out=diff)
+        # One inner product per series.  A sum over the whole stack (einsum)
+        # would round differently for a stack of one and for a larger one.
+        flat = diff.reshape(B, -1)
+        D[:, h - 1] = _dot(flat, flat) / (nc - h)
     return D
 
 

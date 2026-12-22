@@ -164,6 +164,15 @@ class TestBatching:
             _assert_same(out, alone)
             _assert_same(rev, alone)
 
+    def test_long_series_do_not_depend_on_the_batch(self):
+        # Exact ties between Shape windows: the choice hangs on the last bit of
+        # a sum over more elements than NumPy's iterator buffer holds.
+        y = np.tile(20 + 10 * np.random.RandomState(0).rand(48), 200)
+        outs = forecast_many([y] * 14, 24, "H", n_samples=5, seeds=0)
+        alone = forecast(y, 24, "H", n_samples=5, seed=0)
+        for out in outs:
+            np.testing.assert_array_equal(out, alone)
+
     def test_order_is_the_input_order(self):
         ys = [_series(i, n, 12, level=10.0 ** (i + 1)) for i, n in enumerate([60, 120, 60, 36])]
         outs = forecast_many(ys, 6, "M", n_samples=N_SAMPLES, seeds=0)

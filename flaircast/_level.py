@@ -16,7 +16,6 @@ Every operator takes a stack: one series per row.
 
 from __future__ import annotations
 
-import math
 from functools import lru_cache
 
 import numpy as np
@@ -275,16 +274,17 @@ def _optshrink_factor(sv: Float, P: int, n_complete: int) -> Float:
     sn = med / np.sqrt(_mp_median(round(beta, 4)))
     thr = (1.0 + np.sqrt(beta)) * sn
     rows = np.flatnonzero((s1 >= _EPS) & (med >= _EPS) & (s1 > thr))
-    s1l, snl = s1.tolist(), sn.tolist()
-    for b in rows.tolist():
-        # Gavish-Donoho 2014 Corollary 1 / SIAM 2017 eq. 3.2:
-        #   σ* = (1/√2) · √(A + √(A² − 4βσ⁴))
-        A = math.pow(s1l[b], 2.0) - (1.0 + beta) * math.pow(snl[b], 2.0)
-        disc = math.pow(A, 2.0) - 4.0 * beta * math.pow(snl[b], 4.0)
-        if disc <= 0.0:
-            continue
-        star = math.sqrt(A + math.sqrt(disc)) / math.sqrt(2.0)
-        f[b] = min(max(star / s1l[b], _EPS), 1.0)
+    # Squares of values above about 1e77 overflow; ``f`` then stays at 1.
+    with np.errstate(over="ignore", invalid="ignore"):
+        for b in rows.tolist():
+            # Gavish-Donoho 2014 Corollary 1 / SIAM 2017 eq. 3.2:
+            #   σ* = (1/√2) · √(A + √(A² − 4βσ⁴))
+            A = s1[b] ** 2 - (1.0 + beta) * sn[b] ** 2
+            disc = A**2 - 4.0 * beta * sn[b] ** 4
+            if not disc > 0.0:
+                continue
+            star = np.sqrt(A + np.sqrt(disc)) / np.sqrt(2.0)
+            f[b] = min(max(star / s1[b], _EPS), 1.0)
     return f
 
 

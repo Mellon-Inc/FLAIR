@@ -95,7 +95,7 @@ def _rank1_residual(G: Float) -> Float:
         # Start from the column with the largest diagonal entry.
         v = A[np.arange(len(left)), :, np.argmax(np.diagonal(A, axis1=1, axis2=2), axis=1)]
         eps = np.finfo(float).eps
-        with np.errstate(divide="ignore", invalid="ignore"):
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
             for _ in range(_POWER_MAX_ITER):
                 if len(left) == 0:
                     break
