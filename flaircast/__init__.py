@@ -34,6 +34,7 @@ Module map (paper section ↔ file):
 - `_shape`      — Shape₁ (frozen K-period average) and Shape₂ (BIC-gated)
 - `_level`      — Box-Cox, Ridge with LOOCV soft-average + LWCP, damped trend
 - `_forecast`   — `forecast()` orchestrator and `FLAIR` class wrapper
+- `_batch`      — `forecast_many()`: the pipeline of `forecast()` on stacks of series
 
 Example:
     >>> from flaircast import forecast
@@ -48,9 +49,10 @@ Example:
 from __future__ import annotations
 
 __version__ = "0.7.0"
-__all__ = ["FLAIR", "FREQ_TO_PERIOD", "FREQ_TO_PERIODS", "forecast"]
+__all__ = ["FLAIR", "FREQ_TO_PERIOD", "FREQ_TO_PERIODS", "forecast", "forecast_many"]
 
 # Public API.
+from ._batch import forecast_many
 from ._forecast import FLAIR, forecast
 from ._frequency import FREQ_TO_PERIOD, FREQ_TO_PERIODS
 
