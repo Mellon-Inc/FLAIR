@@ -59,6 +59,9 @@ Mask = NDArray[np.bool_]
 # Elements of the largest work array of a block; keeps a block in the CPU cache.
 _BLOCK_ELEMS = 1 << 16
 _ALPHAS = np.logspace(_ALPHA_LOG_MIN, _ALPHA_LOG_MAX, _N_ALPHAS)
+# Where a leverage is this close to 1, the leave-one-out residual is a ratio
+# of rounding errors, so the series is forecast by ``forecast`` itself.
+_LOO_MIN_GAP = 1e-6
 
 
 def _blocks(n_rows: int, elems_per_row: int, budget: int = _BLOCK_ELEMS) -> list[slice]:
@@ -464,8 +467,12 @@ def _bc_inv_rows(z: Float, lam: Float) -> Float:
 # ── Level Ridge ────────────────────────────────────────────────────────
 
 
-def _ridge_rows(X: Float, y: Float) -> tuple[Float, Float, Float, Float, Float]:
-    """``_ridge_sa`` on stacks.  Returns ``(beta, loo, Vt, s, d_avg)``."""
+def _ridge_rows(X: Float, y: Float) -> tuple[Float, Float, Float, Float, Float, Float]:
+    """``_ridge_sa`` on stacks.  Returns ``(beta, loo, Vt, s, d_avg, gap)``.
+
+    ``gap`` is the smallest ``1 - leverage`` of a series, over the penalties
+    that carry weight and the soft average.
+    """
     U, s, Vt = np.linalg.svd(X, full_matrices=False)
     s2 = s**2
     Uty = _mv(U.transpose(0, 2, 1), y)
@@ -478,6 +485,7 @@ def _ridge_rows(X: Float, y: Float) -> tuple[Float, Float, Float, Float, Float]:
     R = np.matmul(D * Uty[:, None, :], Ut)
     np.subtract(y[:, None, :], R, out=R)
     np.subtract(1, H, out=H)
+    gap_alpha = H.min(axis=2)
     np.maximum(H, _EPS, out=H)
     np.divide(R, H, out=R)
     gcv = np.einsum("ban,ban->ba", R, R) / R.shape[2]
@@ -495,7 +503,8 @@ def _ridge_rows(X: Float, y: Float) -> tuple[Float, Float, Float, Float, Float]:
     h_avg = _mv(U2, d_avg)
     loo_raw = residuals / np.maximum(1 - h_avg, _EPS)
     loo = loo_raw / np.sqrt(np.maximum(1 + h_avg, _EPS))
-    return beta, loo, Vt, s, d_avg
+    gap = np.min(np.where(w > 0.0, gap_alpha, np.inf), axis=1)
+    return beta, loo, Vt, s, d_avg, np.minimum(gap, np.min(1 - h_avg, axis=1))
 
 
 def _phi_rows(L_bc: Float) -> Float:
@@ -624,8 +633,11 @@ def _fit_rows(
     Vt = np.empty((B, r, nf))
     s = np.empty((B, r))
     d_avg = np.empty((B, r))
+    gap = np.empty(B)
     for sl in _blocks(B, n_train * _N_ALPHAS):
-        beta[sl], loo[sl], Vt[sl], s[sl], d_avg[sl] = _ridge_rows(X[sl], y_t[sl])
+        beta[sl], loo[sl], Vt[sl], s[sl], d_avg[sl], gap[sl] = _ridge_rows(X[sl], y_t[sl])
+    with np.errstate(invalid="ignore"):
+        redo |= ~(gap >= _LOO_MIN_GAP)
     if is_diff:
         beta[:, nb] = 1.0 - beta[:, nb]
 

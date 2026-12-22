@@ -91,6 +91,19 @@ class TestMatchesForecast:
             assert np.all(np.isfinite(out))
             _assert_same(out, forecast(y, 7, "D", n_samples=N_SAMPLES, seed=seed))
 
+    def test_leverage_one_in_the_level_ridge(self):
+        """A spike in a handful of points puts a leverage at 1 to within rounding.
+
+        The leave-one-out residual is then a ratio of rounding errors, so the
+        series has to go through forecast() itself to give the same numbers.
+        """
+        cases = [(8, 7, 7, "15min"), (5, 3, 400, "15T")]
+        for n, pos, horizon, freq in cases:
+            y = np.full(n, 5.0)
+            y[pos] = 500.0
+            out = forecast_many([y], horizon, freq, n_samples=N_SAMPLES, seeds=[3])[0]
+            _assert_same(out, forecast(y, horizon, freq, n_samples=N_SAMPLES, seed=3))
+
 
 class TestBatching:
     def test_result_does_not_depend_on_the_batch(self):
