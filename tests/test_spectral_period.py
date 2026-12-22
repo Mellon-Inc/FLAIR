@@ -26,6 +26,22 @@ def test_long_cycle_between_the_bins_is_found_exactly(P, n):
     assert _select_period(_cycle(P, n)[None], [24, 168])[0] == P
 
 
+@pytest.mark.parametrize("P", [20, 50, 100])
+def test_cycle_that_fits_three_times_is_found(P):
+    Y = np.stack([_cycle(P, 3 * P, seed=s) for s in range(50)])
+    assert np.mean(_select_period(Y, []) == P) > 0.9
+
+
+def test_position_beyond_half_a_bin_is_not_cut_off():
+    # 5.45 cycles: whitening can put the peak in bin 6 although bin 5 is nearer.
+    e = np.random.default_rng(0)
+    t = np.arange(545) + e.uniform(0, 100, (100, 1))
+    Y = 100 + 10 * np.sin(2 * np.pi * t / 100) + e.standard_normal((100, 545))
+    p = _spectral_period(Y, [24, 168])[0]
+    assert set(p.tolist()) <= {0, 100}  # 0: the peak does not count
+    assert np.mean(p == 100) > 0.6
+
+
 def test_23_hours_is_told_from_24_after_two_weeks():
     # 552 hours are 24 cycles of 23 hours and 23 cycles of 24: half a bin apart after 276.
     for n in range(336, 1200, 24):

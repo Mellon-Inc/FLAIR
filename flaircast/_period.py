@@ -67,8 +67,9 @@ def _spectral_period(Y: Float, calendar: list[int]) -> tuple[Index, int]:
 
     A period that divides, or is a multiple of, a calendar candidate is
     treated as the same cycle and dropped, and so is a peak within half a bin
-    of it.  The position has a standard error of about 0.1 bin for a peak that
-    just counts, so a peak of the calendar cycle itself stays inside that.
+    of it.  For a steady cycle the position has a standard error of about
+    ``0.5 / sqrt(log n + log M)`` bins at the threshold (0.14 for n = 1000), so
+    a peak of the calendar cycle itself almost always stays inside that.
     Returns the periods and ``M``.
     """
     B, n = Y.shape
@@ -97,9 +98,11 @@ def _spectral_period(Y: Float, calendar: list[int]) -> tuple[Index, int]:
     k = top[rows] + 1  # bin 0 is not in ``inner``
     left, mid, right = F[rows, k - 1], F[rows, k], F[rows, k + 1]
     shift = np.real((left - right) / (2.0 * mid - left - right))
-    cycles = k + np.clip(shift, -0.5, 0.5)
-    found = np.rint(n / cycles).astype(np.intp)
-    keep = (found >= 2) & (n // found >= _MIN_COMPLETE)
+    cycles = k + np.clip(shift, -1.0, 1.0)
+    # A cycle that fits the window exactly ``_MIN_COMPLETE`` times can read as
+    # slightly longer, so the period is capped, not dropped.
+    found = np.minimum(np.rint(n / cycles).astype(np.intp), n // _MIN_COMPLETE)
+    keep = np.ones(len(rows), dtype=bool)
     for c in calendar:
         keep &= (found % c != 0) & (c % found != 0) & (np.abs(cycles - n / c) >= 0.5)
     p[rows[keep]] = found[keep]

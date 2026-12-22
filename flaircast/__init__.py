@@ -20,8 +20,9 @@ Shape₂ estimate shrunk toward a BIC-selected prior (first harmonic
 or flat) via empirical Bayes — the same MDL principle used for
 primary period selection.
 
-When data has fewer than 3 complete periods, FLAIR degenerates to
-P=1 (Ridge on raw series) — no separate fallback model needed.
+When data has too few complete periods for a stable Ridge (fewer than 7,
+or two more per exogenous column), FLAIR degenerates to P=1 (Ridge on raw
+series) — no separate fallback model needed.
 
 Prediction intervals combine two sources.  Level paths are a bootstrap
 of the Ridge LOOCV residuals, widened per horizon step by the LWCP

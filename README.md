@@ -19,7 +19,7 @@ Zero hyperparameters. One Ridge. CPU only.
 
 - **[Chronos Benchmark II](https://github.com/amazon-science/chronos-forecasting)** (27 zero-shot datasets): Agg. Rel. MASE **0.844**, Rel. WQL **0.707** with no pretraining. Level with Chronos-Bolt-Tiny on MASE (0.845); ahead of AutoTheta (0.859), AutoARIMA (0.869) and AutoETS (0.943)
 - **Ahead of PatchTST on [GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval)** (97 configs, 23 datasets): relMASE **0.829** (PatchTST 0.849), relCRPS **0.583** (PatchTST 0.587)
-- **Finds cycles the calendar does not know**, such as a 23-hour cycle in hourly data. On the 13 of 414 M4 Hourly series where it finds one, the median MASE falls from 1.54 to **0.12** ([example](#periods-outside-the-calendar))
+- **Finds cycles the calendar does not know**, such as a 23-hour cycle in hourly data or an 11-month cycle in monthly data. On the 13 of 414 M4 Hourly series where it finds P=23, the median MASE falls from 1.54 to **0.12** ([example](#periods-outside-the-calendar))
 - **Pure NumPy/SciPy**. No deep learning, no foundation models, no GPU.
 
 ## Table of Contents
@@ -128,13 +128,20 @@ BIC on the SVD spectrum selects the period that best supports a rank-1 structure
 
 The series above is from M4 Hourly. Folded by 24 hours its pattern drifts from one row to the next; folded by 23 hours it lines up. With calendar periods only (flaircast 0.7.0) FLAIR finds no period in it; now it finds P=23.
 
-1. **Nominate**: the strongest peak of the periodogram, relative to the AR(1) spectrum fitted to the series, adds one candidate. It has to exceed the level that noise reaches over all the frequencies searched. A period that divides a calendar candidate, is a multiple of one, or is too close to one to be told apart is treated as the calendar cycle and dropped
+1. **Nominate**: the strongest peak of the periodogram, relative to the AR(1) spectrum fitted to the series, adds one candidate. Its position between the frequency bins is computed from the peak and its two neighbours, so a long cycle is read correctly too. The peak has to exceed the level that noise reaches over all the frequencies searched. A period that divides a calendar candidate, is a multiple of one, or is too close to one to be told apart is treated as the calendar cycle and dropped
 2. **Charge for the search**: the candidate competes with the calendar periods and P=1 under the same BIC, plus `2 log(M) / T` for having been picked among M frequencies
 3. **Ask the Shape to pay**: a short period can score well only because its Level follows the series closely. So the repeating pattern alone, on the detrended series, has to be worth its cost
 
 There is no threshold to tune. When a calendar period or P=1 is selected, the forecast is the same as without the search.
 
-Most benchmark series follow the calendar, so the search rarely changes a forecast. On GIFT-Eval it changes the period in 169 of 371,330 windows, and relMASE goes from 0.8298 to 0.8295. The gain is on the series that do have such a cycle: in 13 of the 414 M4 Hourly series P=23 is found, and their median MASE falls from 1.54 to 0.12.
+Most benchmark series follow the calendar, so the search rarely changes a forecast. On GIFT-Eval it changes the period in 215 of 371,330 windows, and relMASE goes from 0.8298 to 0.8295. The gain is on the series that do have such a cycle:
+
+| Dataset | Period found | Series | Median MASE, 0.7.0 → 0.8.0 |
+|---------|:------------:|:------:|:--------------------------:|
+| M4 Hourly | 23 hours | 13 of 414 | 1.54 → **0.12** |
+| M4 Monthly | 11 months | 32 of 48,000 | 2.37 → **0.36** |
+
+The M4 Monthly row leaves out 13 more series where P=11 is found but the history is too short to use it, so the forecast does not change. Over all 215 windows, the forecast gets better in 65, worse in 56 and stays the same in 94; the median error change is −81% where it gets better and +21% where it gets worse.
 
 ## How It Works
 
@@ -339,10 +346,10 @@ FLAIR applies the **Minimum Description Length** principle at every scale:
 - **Non-periodic series**: the Level × Shape decomposition provides no compression benefit when there is no periodicity (e.g., exchange rates). Use a dedicated non-periodic model instead
 - **Intermittent demand**: series with >30% zeros are poorly served by the multiplicative structure. Croston-type methods are better suited
 - **Coarse exogenous resolution**: `X_hist` / `X_future` are aggregated to the per-period (Level) timescale via period mean. Intra-period variation in covariates (e.g. hourly weather within a daily period) is dropped by design
-- **Short series**: fewer than 3 complete periods forces P=1 degeneration (plain Ridge on raw series)
+- **Short series**: with fewer than 7 complete periods (two more for each exogenous column) the series is not folded, and the Ridge runs on the raw series (P=1). The leverage of so few periods would make the intervals unreliable
 - **Period search**: one period per series is searched for, in whole steps, so a cycle of 23.5 steps is not represented exactly. It can also miss a cycle in these cases:
-  - Long cycles with little history. The periodogram only resolves periods near P to about P²/n steps, so with fewer than roughly P² observations a cycle can be missed or found a few steps off
-  - Cycles close to a calendar period. In the M4 Hourly series above, telling 23 hours from 24 took 16 days of data
+  - Cycles that repeat fewer than 7 times in the history. They can be found, but the forecast does not use them (see Short series)
+  - Cycles close to a calendar period. In the M4 Hourly series above, telling 23 hours from 24 took 12 days of data
   - Multiples of a calendar period, such as 14 days in daily data, which are not searched for
   - Patterns whose strongest peak is a harmonic
 
