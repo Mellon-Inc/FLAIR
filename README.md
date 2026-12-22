@@ -53,7 +53,7 @@ Shape is structural (not learned), so it does not overfit. Level is a smooth, co
 
 ```python
 import numpy as np
-from flaircast import forecast, FLAIR
+from flaircast import forecast, forecast_many, FLAIR
 
 y = np.random.rand(500) * 100  # your time series
 
@@ -62,7 +62,11 @@ samples = forecast(y, horizon=24, freq='H')
 point   = samples.mean(axis=0)           # (24,)
 lo, hi  = np.percentile(samples, [10, 90], axis=0)
 
-# ── Class API (handy in loops) ───────────────
+# ── Many series in one call (much faster than a loop) ─
+ys   = [np.random.rand(500) * 100 for _ in range(1000)]
+outs = forecast_many(ys, horizon=24, freq='H')  # list of (200, 24)
+
+# ── Class API ────────────────────────────────
 model   = FLAIR(freq='H')
 samples = model.predict(y, horizon=24)
 
@@ -242,9 +246,30 @@ samples = forecast(y, horizon=24, freq='H',
 
 When `X_hist=None` (the default) the result is bit-identical to a call without the exog arguments.
 
+### `forecast_many(ys, horizon, freq, n_samples=200, seeds=None, X_hist=None, X_future=None)`
+
+Forecast many series in one call. The series are forecast independently: `out[i]` is what `forecast` returns for `ys[i]` with `seeds[i]`, whichever other series are in the call.
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `ys` | sequence of array-like | The series; lengths may differ |
+| `horizon`, `freq`, `n_samples` | | As in `forecast`, shared by all series |
+| `seeds` | sequence of int or None, int or None | One seed per series, or one value used for every series |
+| `X_hist`, `X_future` | sequence or None | Exogenous variables as in `forecast`, one entry per series (`None` for a series without). Must be provided together |
+
+**Returns**: list of `ndarray`, each of shape `(n_samples, horizon)`.
+
+```python
+from flaircast import forecast_many
+out = forecast_many([y1, y2, y3], horizon=24, freq='H', seeds=[0, 1, 2])
+out[0].shape   # (200, 24)
+```
+
+Use it whenever you have many series. On the 190,674 series of the 27 Chronos zero-shot datasets (one thread, 200 sample paths), `forecast_many` takes 75 s; calling `forecast` once per series took 779 s before the pipeline was batched. The gain is largest for many short series (19× on M4 Yearly) and small for a few long ones (1.7× on ERCOT). A single series is not faster this way.
+
 ### `FLAIR(freq, n_samples=200, seed=None)`
 
-Class wrapper. Useful when forecasting multiple series with the same frequency.
+Class wrapper that keeps the frequency, sample count and seed. It forecasts one series per call; for many series use `forecast_many`.
 
 | Method | Description |
 |--------|-------------|

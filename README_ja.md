@@ -53,7 +53,7 @@ Shape は学習しない構造的な量なので、過学習しません。Level
 
 ```python
 import numpy as np
-from flaircast import forecast, FLAIR
+from flaircast import forecast, forecast_many, FLAIR
 
 y = np.random.rand(500) * 100  # 時系列データ
 
@@ -62,7 +62,11 @@ samples = forecast(y, horizon=24, freq='H')
 point   = samples.mean(axis=0)           # (24,)
 lo, hi  = np.percentile(samples, [10, 90], axis=0)
 
-# ── クラスAPI（ループ処理に便利）─────────────
+# ── 多数の系列を1回で予測（ループより大幅に速い）─
+ys   = [np.random.rand(500) * 100 for _ in range(1000)]
+outs = forecast_many(ys, horizon=24, freq='H')  # (200, 24) のリスト
+
+# ── クラスAPI ────────────────────────────────
 model   = FLAIR(freq='H')
 samples = model.predict(y, horizon=24)
 
@@ -242,9 +246,30 @@ samples = forecast(y, horizon=24, freq='H',
 
 `X_hist=None`（デフォルト）のとき、結果は外生変数の引数を渡さない呼び出しとビット単位で一致します。
 
+### `forecast_many(ys, horizon, freq, n_samples=200, seeds=None, X_hist=None, X_future=None)`
+
+多数の系列を 1 回の呼び出しで予測します。各系列は独立に予測します。`out[i]` は `ys[i]` と `seeds[i]` を `forecast` に渡した結果と同じで、一緒に渡したほかの系列には左右されません。
+
+| パラメータ | 型 | 説明 |
+|-----------|------|------|
+| `ys` | array-like の列 | 予測する系列。長さは系列ごとに違ってもかまいません |
+| `horizon`, `freq`, `n_samples` | | `forecast` と同じ。全系列に共通です |
+| `seeds` | int または None の列、int、None | 系列ごとの乱数シード。1 つの値を渡すと全系列に使います |
+| `X_hist`, `X_future` | 列または None | `forecast` と同じ外生変数を系列ごとに 1 つずつ渡します（ない系列は `None`）。2 つ一緒に指定します |
+
+**戻り値**: `ndarray` のリスト。各要素の shape は `(n_samples, horizon)` です。
+
+```python
+from flaircast import forecast_many
+out = forecast_many([y1, y2, y3], horizon=24, freq='H', seeds=[0, 1, 2])
+out[0].shape   # (200, 24)
+```
+
+系列が多いときはこちらを使ってください。Chronos のゼロショット 27 データセットにある 190,674 系列（1 スレッド、サンプルパス 200 本）の予測は、`forecast_many` で 75 秒です。まとめて処理する実装を入れる前に `forecast` を 1 系列ずつ呼んだときは 779 秒でした。短い系列が多いほど差が大きく（M4 Yearly で 19 倍）、長い系列が少数のときは小さくなります（ERCOT で 1.7 倍）。1 系列だけの予測は速くなりません。
+
 ### `FLAIR(freq, n_samples=200, seed=None)`
 
-クラスラッパー。同じ周波数の系列をいくつも予測するときに便利です。
+周波数、サンプルパス数、シードを保持するクラスラッパー。1 回の呼び出しで 1 系列を予測します。系列が多いときは `forecast_many` を使ってください。
 
 | メソッド | 説明 |
 |---------|------|

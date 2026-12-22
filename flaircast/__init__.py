@@ -41,6 +41,9 @@ Example:
     >>> samples = forecast(y, horizon=24, freq='H')
     >>> point = samples.mean(axis=0)
 
+    >>> from flaircast import forecast_many
+    >>> outs = forecast_many([y1, y2], horizon=24, freq='H')
+
     >>> from flaircast import FLAIR
     >>> model = FLAIR(freq='H')
     >>> samples = model.predict(y, horizon=24)
