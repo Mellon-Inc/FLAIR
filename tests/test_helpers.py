@@ -116,6 +116,28 @@ class TestBcLambda:
         for b in (2, _BRENT_MIN_STACK - 1, _BRENT_MIN_STACK, size):
             np.testing.assert_array_equal(_bc_lambda(y[:b]), alone[:b])
 
+    def test_same_bits_as_scipy_on_the_textbook_likelihood(self):
+        # np.var and minimize_scalar, one series at a time.
+        def scalar(y):
+            logy = np.log(y)
+            lc = logy - logy.mean()
+
+            def neg_llf(lam):
+                v = np.var(logy)
+                if lam > 0.0:
+                    v = np.var(np.exp(lam * lc)) * np.exp(2 * lam * logy.mean()) / float(lam) ** 2
+                return float(-((lam - 1.0) * logy.sum() - 0.5 * len(y) * np.log(v)))
+
+            grid = np.linspace(0.0, 1.0, 41)
+            i = int(np.argmin([neg_llf(lam) for lam in grid]))
+            bounds = (grid[max(i - 1, 0)], grid[min(i + 1, 40)])
+            res = minimize_scalar(neg_llf, bounds=bounds, method="bounded")
+            return res.x if res.fun <= neg_llf(grid[i]) else grid[i]
+
+        rng = np.random.RandomState(1)
+        y = rng.normal(6.0, 1.0, (300, 37)) ** rng.uniform(0.8, 8.0, (300, 1))
+        np.testing.assert_array_equal(_bc_lambda(y), [scalar(row) for row in y])
+
 
 # ── _fminbound ──────────────────────────────────────────────────────────
 
