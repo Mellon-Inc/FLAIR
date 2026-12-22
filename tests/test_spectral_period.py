@@ -20,6 +20,27 @@ def test_non_calendar_cycle_is_selected(P, cal):
     assert _select_period(y, cal)[0] == P
 
 
+@pytest.mark.parametrize("P,n", [(100, 1050), (75, 1000), (50, 1130), (31, 500), (200, 3000)])
+def test_long_cycle_between_the_bins_is_found_exactly(P, n):
+    # round(n / k) misses these: 1050 / 11 = 95, 1050 / 10 = 105.
+    assert _select_period(_cycle(P, n)[None], [24, 168])[0] == P
+
+
+def test_23_hours_is_told_from_24_after_two_weeks():
+    # 552 hours are 24 cycles of 23 hours and 23 cycles of 24: half a bin apart after 276.
+    for n in range(336, 1200, 24):
+        assert _select_period(_cycle(23, n)[None], [24, 168])[0] == 23
+        assert _select_period(_cycle(24, n)[None], [24, 168])[0] == 24
+
+
+def test_rows_with_different_peaks_are_independent():
+    cycles = (100, 45, 24, 17, 95)
+    Y = np.stack([_cycle(P, 1050, seed=P) for P in cycles])
+    alone = [_select_period(y[None], [24, 168])[0] for y in Y]
+    assert alone == list(cycles)
+    assert _select_period(Y, [24, 168]).tolist() == alone
+
+
 def test_calendar_cycle_is_unchanged():
     y = _cycle(24, 24 * 60)[None]
     assert _spectral_period(y, [24, 168])[0][0] == 0
