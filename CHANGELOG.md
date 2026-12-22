@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Periods outside the calendar table**: the strongest peak of the periodogram, taken relative to a fitted AR(1) spectrum, is now a candidate period for each series. It pays `2 log(M) / T` in the BIC for the search over `M` frequencies, and its Shape alone must be worth its cost on the detrended series. No tuning constant is added. When a calendar period or P = 1 is selected, forecasts are identical to 0.7.0. On GIFT-Eval (official evaluation) the period changes in 169 of 371,330 windows, and relMASE / relCRPS go from 0.8298 / 0.5829 to 0.8295 / 0.5829; almost all of the gain is on M4 Hourly, which contains series with a 23-hour cycle. The 27 Chronos datasets are unchanged at 0.844 / 0.707. (#26)
+
 ## 0.7.0 (2026-12-22)
 
 Forecasts differ from 0.6.1 for the same input and seed: the Shape window, the location shift, period selection and the lower clip all changed.

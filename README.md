@@ -116,9 +116,11 @@ pip install .
 
 BIC on the SVD spectrum selects the period that best supports a rank-1 structure. Candidates are compared by BIC per observation, so the choice does not depend on the units of the series. A P=1 null model (mean + noise) competes with every periodic candidate under the same BIC, so FLAIR rejects periodicity when the rank-1 fit does not justify the extra Shape parameters.
 
+Cycles outside the table, such as a 23-hour cycle in hourly data or the cycle of a machine, are searched for in the data. The strongest peak of the periodogram adds one more candidate per series. Because it was found by searching, it also pays for the number of frequencies searched, and it is used only if its Shape alone is worth that cost. The period is rounded to a whole number of steps, and a cycle whose strongest peak is a harmonic can be missed.
+
 ## How It Works
 
-1. **MDL Period Selection**: BIC per observation on the SVD spectrum selects the primary period P from calendar candidates. A P=1 null model (mean + noise) tests whether periodicity exists at all
+1. **MDL Period Selection**: BIC per observation on the SVD spectrum selects the primary period P from the calendar candidates and the strongest periodogram peak. A P=1 null model (mean + noise) tests whether periodicity exists at all
 2. **Location shift**: the series is shifted by `max(c × std − min, 0)`, with `c` chosen from a fixed grid (0.01 to 10) as the value that brings the period-folded matrix closest to rank one. A multiplicative series keeps a shift near zero; an additive seasonal pattern gets a large one. The shift scales with the data, so it does not depend on units
 3. **Reshape** the series into a (P × n_complete) matrix. Dynamic DoF guard (n_train >= 2p) ensures the Ridge fit is stable
 4. **Shape** = frozen average of within-period proportions over the last K periods. K is read from the variogram of the proportions, `D_h = mean ‖p_c − p_{c−h}‖²`: it is the smallest minimiser of `B(K) = (1/K) Σ_{k≤K} D_k − (1/K²) Σ_{d<K} (K−d) D_d`, the expected error of a K-period average against the next period. A stable Shape gets a long window, a drifting Shape a short one (K ≤ 50; K = 2 with fewer than 3 periods)
@@ -306,7 +308,7 @@ FLAIR applies the **Minimum Description Length** principle at every scale:
 
 | Scale | Mechanism | MDL Role |
 |-------|-----------|----------|
-| Period P | BIC per observation on SVD spectrum + P=1 null | Select simplest rank-1 structure or reject periodicity |
+| Period P | BIC per observation on SVD spectrum + P=1 null; a period found by FFT also pays for the search | Select simplest rank-1 structure or reject periodicity |
 | Location shift | Smallest rank-1 residual over a std-relative grid | Choose between a multiplicative and an additive reading |
 | Rank-1 σ₁ | Gavish-Donoho shrinkage | Minimax-optimal denoising of the leading singular value |
 | Shape | Frozen K-period average, K from the variogram | Structural (not learned), cannot overfit |

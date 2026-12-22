@@ -11,6 +11,13 @@ around the mean) and ``k = 1`` parameter, while ``P ≥ 2`` has
 ``RSS = Σᵢ₌₂ σᵢ²`` (rank-1 residual) and ``k = P + n_c − 1``.
 This unified BIC lets the MDL criterion reject periodicity when the
 rank-1 fit improvement does not justify the extra Shape parameters.
+
+The calendar table only knows the cycles a clock or a calendar imposes.
+`_spectral_period` therefore nominates one more period per series, the
+strongest peak of the periodogram, for cycles such as those of a machine.
+A calendar period is given by the frequency, but this one was searched for
+in the data, so it is accepted only if its Shape alone pays for itself,
+including the cost of naming one of the ``M`` searched frequencies.
 """
 
 from __future__ import annotations
@@ -33,6 +40,100 @@ def _period_candidates(n: int, period: int, cal: list[int]) -> list[int]:
     return candidates
 
 
+def _detrend(Y: Float) -> Float:
+    """Rows minus their least-squares line."""
+    t = np.arange(Y.shape[1]) - (Y.shape[1] - 1) / 2
+    X = Y - np.mean(Y, axis=1, keepdims=True)
+    return X - (np.sum(X * t, axis=1) / np.sum(t * t))[:, None] * t  # type: ignore[no-any-return]
+
+
+def _spectral_period(Y: Float, calendar: list[int]) -> tuple[Index, int]:
+    """Period of the strongest periodogram peak of each row (0 = none).
+
+    The rows are detrended, and the periodogram is divided by the spectrum
+    of an AR(1) fitted at lag 1, so that a peak has to stand out from the
+    red background most series have.  Against that background an ordinate
+    is exponential with mean ``σ²`` (estimated as median / ln 2, which a few
+    peaks do not inflate), and a sinusoid there raises the log-likelihood by
+    ``power / σ²``.  The sinusoid costs ``log n`` for its amplitude and phase
+    and ``log M`` for naming one of the ``M`` frequencies, so a peak counts
+    only above ``σ² (log n + log M)``.
+
+    A period that divides, or is a multiple of, a calendar candidate is the
+    same cycle and is dropped, and so is a peak within one frequency bin of
+    it, which the periodogram cannot tell apart.  Returns the periods and ``M``.
+    """
+    B, n = Y.shape
+    found = np.zeros(B, dtype=np.intp)
+    M = (n - 1) // 2 - 1 if n % 2 else n // 2 - 1
+    if n < 2 * _MIN_COMPLETE:
+        return found, M
+    X = _detrend(Y)
+    energy = np.sum(X * X, axis=1)
+    # A constant or exactly linear series leaves only rounding noise.
+    live = energy > n * (1e-12 * np.max(np.abs(Y), axis=1)) ** 2
+    r = np.sum(X[:, 1:] * X[:, :-1], axis=1) / np.where(live, energy, 1.0)
+    freqs = np.fft.rfftfreq(n)
+    power = np.abs(np.fft.rfft(X, axis=1)) ** 2
+    power *= 1.0 - 2.0 * r[:, None] * np.cos(2.0 * np.pi * freqs) + (r * r)[:, None]
+
+    inner = power[:, 1:-1]
+    periods = np.rint(1.0 / freqs[1:-1]).astype(np.intp)
+    level = np.median(inner, axis=1) / np.log(2.0) * (np.log(n) + np.log(M))
+    peak = (inner > power[:, :-2]) & (inner >= power[:, 2:]) & (inner > level[:, None])
+    peak &= live[:, None] & (periods >= 2) & (n // periods >= _MIN_COMPLETE)
+    top = np.argmax(np.where(peak, inner, -1.0), axis=1)
+    p = np.where(peak[np.arange(B), top], periods[top], 0)
+    for c in calendar:
+        same = (p % c == 0) | (c % np.maximum(p, 1) == 0) | (np.abs(top + 1 - n / c) < 1)
+        p[same] = 0
+    return p, M
+
+
+def _fold_bic(Ysel: Float, p: int) -> Float:
+    """BIC per observation of the rank-1 fit of each row folded by ``p``.
+
+    ``log(RSS₁ / T) + (P + n_c − 1) · log(T) / T`` with ``T = n_c · P``.
+    """
+    B, T_max = Ysel.shape
+    nc = T_max // p
+    # The rank-1 residual is ``‖A‖_F² − σ₁²``; both terms follow from the
+    # Gram matrix of the folded ``A`` on its smaller side.
+    A = Ysel[:, -(nc * p) :].reshape(B, nc, p)
+    At = A.transpose(0, 2, 1)
+    gram = np.matmul(At, A) if nc >= p else np.matmul(A, At)
+    rss1 = _rank1_residual(gram)
+    # The Gram matrix squares the data, so a residual below about
+    # ``sqrt(eps)`` of the total energy is rounding noise there (e.g. a
+    # large offset with a small seasonal signal).  Take it from the SVD.
+    low = np.flatnonzero(rss1 < _GRAM_MIN_REL * np.trace(gram, axis1=1, axis2=2))
+    if len(low):
+        s = np.linalg.svd(At[low], compute_uv=False)
+        rss1[low] = np.sum(s[:, 1:] ** 2, axis=1)
+    T = nc * p
+    return np.log(np.maximum(rss1 / T, _EPS_LOG)) + (p + nc - 1) * np.log(T) / T  # type: ignore[no-any-return]
+
+
+def _shape_gain(X: Float, p: int) -> Float:
+    """What a Shape of ``p`` phases is worth per observation, net of its cost.
+
+    Compares one mean per cycle with the same plus one mean per phase:
+    ``log(RSS_flat / RSS_phase) − (P − 1) · log(T) / T``.  The BIC of the
+    rank-1 fit cannot tell this, because the Level of a short cycle follows a
+    wandering series closely whether or not anything repeats.  ``X`` holds
+    detrended rows, since a trend has the same slope in every cycle.
+    """
+    B, T_max = X.shape
+    nc = T_max // p
+    A = X[:, -(nc * p) :].reshape(B, nc, p)
+    A = A - np.mean(A, axis=2, keepdims=True)
+    rss_flat = np.sum(A * A, axis=(1, 2))
+    rss_phase = rss_flat - nc * np.sum(np.mean(A, axis=1) ** 2, axis=1)
+    T = nc * p
+    ratio = np.maximum(rss_flat, _EPS_LOG) / np.maximum(rss_phase, _EPS_LOG)
+    return np.log(ratio) - (p - 1) * np.log(T) / T  # type: ignore[no-any-return]
+
+
 def _select_period(Y: Float, candidates: list[int]) -> Index:
     """MDL period selection via BIC on the SVD spectrum, for series of equal length.
 
@@ -46,15 +147,22 @@ def _select_period(Y: Float, candidates: list[int]) -> Index:
     BIC per observation for ``P = 1``:
         ``log(Var(y_sel)) + log(T) / T``
 
+    The period found by ``_spectral_period`` competes on the same scale with
+    ``2 · log(M) / T`` added for the search, and its Shape alone must be worth
+    that cost too (see ``_shape_gain``).
+
     ``Y`` holds one series per row.  Returns the period of each row.
     """
     B, n = Y.shape
     best_P = np.ones(B, dtype=np.intp)
-    if not candidates:
+    # Keyed to the calendar, so the search never changes how it is scored.
+    # The search sees the same window as the scores.
+    T_max = min(n, _MAX_COMPLETE * min(candidates)) if candidates else n
+    Ysel = Y[:, -T_max:]
+    found, M = _spectral_period(Ysel, candidates)
+    if not candidates and not found.any():
         return best_P
 
-    T_max = min(n, _MAX_COMPLETE * min(candidates))
-    Ysel = Y[:, -T_max:]
     # Candidates are scored on different sample sizes ``T = n_c · P``, so
     # their BIC is compared per observation (``BIC / T``, the description
     # length per sample), so a candidate is not scored on how many rows it
@@ -72,25 +180,18 @@ def _select_period(Y: Float, candidates: list[int]) -> Index:
     rss_null = np.var(Ysel, axis=1) * T_max
     best_bic = np.log(np.maximum(rss_null / T_max, _EPS_LOG)) + np.log(T_max) / T_max
     for p in candidates:
-        nc = T_max // p
-        if nc < _MIN_COMPLETE:
+        if T_max // p < _MIN_COMPLETE:
             continue
-        # The rank-1 residual is ``‖A‖_F² − σ₁²``; both terms follow from the
-        # Gram matrix of the folded ``A`` on its smaller side.
-        A = Ysel[:, -(nc * p) :].reshape(B, nc, p)
-        At = A.transpose(0, 2, 1)
-        gram = np.matmul(At, A) if nc >= p else np.matmul(A, At)
-        rss1 = _rank1_residual(gram)
-        # The Gram matrix squares the data, so a residual below about
-        # ``sqrt(eps)`` of the total energy is rounding noise there (e.g. a
-        # large offset with a small seasonal signal).  Take it from the SVD.
-        low = np.flatnonzero(rss1 < _GRAM_MIN_REL * np.trace(gram, axis1=1, axis2=2))
-        if len(low):
-            s = np.linalg.svd(At[low], compute_uv=False)
-            rss1[low] = np.sum(s[:, 1:] ** 2, axis=1)
-        T = nc * p
-        bic = np.log(np.maximum(rss1 / T, _EPS_LOG)) + (p + nc - 1) * np.log(T) / T
+        bic = _fold_bic(Ysel, p)
         better = bic < best_bic
         best_P[better] = p
         best_bic = np.where(better, bic, best_bic)
+    for p in np.unique(found[found > 0]).tolist():
+        if T_max // p < _MIN_COMPLETE:
+            continue
+        rows = np.flatnonzero(found == p)
+        search = 2.0 * np.log(M) / (T_max // p * p)
+        better = _fold_bic(Ysel[rows], p) + search < best_bic[rows]
+        better &= _shape_gain(_detrend(Ysel[rows]), p) > search
+        best_P[rows[better]] = p
     return best_P
