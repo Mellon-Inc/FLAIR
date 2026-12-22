@@ -18,13 +18,14 @@ Hosts the two Shape stages of the FLAIR pipeline:
   primary period selection.
 
 - `_compute_cross_periods` — derives Ridge cross-period lag indices
-  from the secondary period list returned by `_period._select_period`.
+  from the secondary periods of the calendar.
+
+The folded matrix of a stack is ``(series, cycle, phase)``.
 """
 
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
 
 from ._constants import (
     _EPS,
@@ -33,13 +34,10 @@ from ._constants import (
     _PHASE_NOISE_K,
     _SHAPE_K,
 )
+from ._stack import Float, Index, Mask
 
 
-def _compute_shape2(
-    L: NDArray[np.floating],
-    cp: int,
-    n_complete: int,
-) -> NDArray[np.floating] | None:
+def _compute_shape2(L: Float, cp: int) -> tuple[Float, Mask]:
     """Shape₂ with MDL-gated empirical Bayes shrinkage.
 
     Shape₂ = w × raw_proportions + (1−w) × prior
@@ -49,60 +47,80 @@ def _compute_shape2(
     flat (0 params).  When the harmonic is not justified by data, the
     flat prior `S₂ = 1` keeps deseasonalization negligible — same MDL
     principle as BIC period selection.
-    """
-    nc2 = n_complete // cp
-    if nc2 < 2:
-        return None
 
-    pos = np.arange(n_complete) % cp
-    S2_raw = np.zeros(cp)
-    for d in range(cp):
-        vals = L[pos == d]
-        S2_raw[d] = vals.mean() if len(vals) > 0 else 1.0
-    raw_mean = S2_raw.mean()
-    if raw_mean < _EPS:
-        return None
-    S2_raw = S2_raw / raw_mean
+    ``L`` is ``(series, cycle)`` with at least two secondary cycles
+    (``n_c // cp ≥ 2``).  Returns ``(S2, flat)``: Shape₂ as
+    ``(series, cp)``, and the series whose Level is too small to take
+    proportions of, which get ``S₂ = 1``.
+    """
+    B, nc = L.shape
+    nc2 = nc // cp
+    rem = nc - nc2 * cp
+    # Mean Level per secondary phase; the first ``rem`` phases have one more cycle.
+    cls = np.ascontiguousarray(L[:, : nc2 * cp].reshape(B, nc2, cp).transpose(0, 2, 1))
+    raw = np.empty((B, cp))
+    raw[:, rem:] = cls[:, rem:].mean(axis=2)
+    if rem:
+        ext = np.concatenate([cls[:, :rem], L[:, nc2 * cp :, None]], axis=2)
+        raw[:, :rem] = ext.mean(axis=2)
+    raw_mean = raw.mean(axis=1)
+    flat = raw_mean < _EPS
+    raw = raw / np.where(flat, 1.0, raw_mean)[:, None]
 
     # First harmonic fit
     t = np.arange(cp, dtype=float)
     cos_b = np.cos(2 * np.pi * t / cp)
     sin_b = np.sin(2 * np.pi * t / cp)
-    S2_c = S2_raw - 1.0
-    a = 2.0 * np.mean(S2_c * cos_b)
-    b = 2.0 * np.mean(S2_c * sin_b)
-    S2_harmonic = 1.0 + a * cos_b + b * sin_b
+    c = raw - 1.0
+    a = 2.0 * np.mean(c * cos_b, axis=1)
+    b = 2.0 * np.mean(c * sin_b, axis=1)
+    harm = 1.0 + a[:, None] * cos_b + b[:, None] * sin_b
 
     # MDL gate: BIC selects harmonic (2 params) vs flat (0 params)
-    RSS_flat: float = float(np.sum(S2_c**2))
-    RSS_harmonic: float = float(np.sum((S2_raw - S2_harmonic) ** 2))
-    bic_flat = cp * np.log(max(RSS_flat / cp, _EPS_LOG))
-    bic_harmonic = cp * np.log(max(RSS_harmonic / cp, _EPS_LOG)) + 2 * np.log(cp)
-    S2_prior = S2_harmonic if bic_harmonic < bic_flat else np.ones(cp)
+    rss_flat = np.sum(c**2, axis=1)
+    rss_harm = np.sum((raw - harm) ** 2, axis=1)
+    bic_flat = cp * np.log(np.maximum(rss_flat / cp, _EPS_LOG))
+    bic_harm = cp * np.log(np.maximum(rss_harm / cp, _EPS_LOG)) + 2 * np.log(cp)
+    prior = np.where((bic_harm < bic_flat)[:, None], harm, 1.0)
 
     # Empirical Bayes weight
     w = nc2 / (nc2 + cp)
-    S2 = w * S2_raw + (1 - w) * S2_prior
-
+    S2 = w * raw + (1 - w) * prior
     S2 = np.maximum(S2, _EPS_SHAPE)
-    S2 = S2 / S2.mean()
-    return np.asarray(S2, dtype=np.float64)
+    S2 = S2 / S2.mean(axis=1)[:, None]
+    if flat.any():
+        S2[flat] = 1.0
+    return S2, flat
 
 
-def _shape_variogram(p: NDArray[np.floating], max_lag: int) -> NDArray[np.floating]:
+def _shape_variogram(p: Float, max_lag: int) -> Float:
     """Variogram ``D_h = mean_c ‖p_c − p_{c−h}‖²`` for ``h = 1 .. max_lag``.
 
-    ``p`` holds one proportion vector per column (cycle), oldest first.
+    ``p`` holds the proportions as ``(series, phase, cycle)``, oldest cycle
+    first.  Returns ``(series, max_lag)``.
     """
-    return np.array(
-        [
-            float(np.mean(np.sum((p[:, h:] - p[:, :-h]) ** 2, axis=0)))
-            for h in range(1, max_lag + 1)
-        ]
-    )
+    B, P, nc = p.shape
+    D = np.empty((B, max_lag))
+    buf = np.empty((B, P, nc - 1))
+    for h in range(1, max_lag + 1):
+        diff = np.subtract(p[:, :, h:], p[:, :, :-h], out=buf[:, :, : nc - h])
+        D[:, h - 1] = np.einsum("bpc,bpc->b", diff, diff) / (nc - h)
+    return D
 
 
-def _shape_window(mat: NDArray[np.floating], n_complete: int) -> int:
+def _window_from_variogram(D: Float) -> Index:
+    """Smallest ``argmin_K B(K)`` for ``K = 1 .. D.shape[1]`` (see `_shape_window`)."""
+    Ks = np.arange(1, D.shape[1] + 1, dtype=float)
+    # Σ_{d<K} (K − d) D_d = K · Σ_{d<K} D_d − Σ_{d<K} d · D_d
+    cs = np.cumsum(D, axis=1)
+    zero = np.zeros((D.shape[0], 1))
+    cD = np.concatenate([zero, cs[:, :-1]], axis=1)
+    cdD = np.concatenate([zero, np.cumsum(Ks * D, axis=1)[:, :-1]], axis=1)
+    B = cs / Ks - (Ks * cD - cdD) / Ks**2
+    return np.argmin(B, axis=1) + 1  # type: ignore[no-any-return]
+
+
+def _shape_window(p: Float) -> Index:
     """Number of recent cycles ``K`` to average for the frozen Shape.
 
     Write each cycle's proportions as ``p_c = s_c + e_c``: a Shape ``s_c``
@@ -118,41 +136,20 @@ def _shape_window(mat: NDArray[np.floating], n_complete: int) -> int:
     ``K* = sqrt(3 v_e / v_d + 1/2)``; when Shape changes do not persist
     (``D`` levels off) ``B`` keeps falling and long windows win.
 
-    Cycles whose total is not positive are dropped before the proportions
-    are formed.  ``D_h`` averages pairs over the whole folded history, and
-    lags (hence ``K``) go up to ``_PHASE_NOISE_K`` cycles, the window the
-    phase-noise residuals use.  With fewer than three usable cycles
-    ``_SHAPE_K`` is kept.
+    ``p`` holds the proportions of the usable cycles as
+    ``(series, phase, cycle)``.  ``D_h`` averages pairs over the whole
+    folded history, and lags (hence ``K``) go up to ``_PHASE_NOISE_K``
+    cycles, the window the phase-noise residuals use.  With fewer than three
+    usable cycles ``_SHAPE_K`` is kept.
     """
-    totals = mat.sum(axis=0)
-    ok = totals > _EPS
-    n_ok = int(ok.sum())
-    if n_complete < 3 or n_ok < 3:
-        return min(_SHAPE_K, n_complete)
-    p = mat[:, ok] / totals[ok]
-    D = _shape_variogram(p, min(n_ok - 1, _PHASE_NOISE_K))
-    return min(_window_from_variogram(D), n_complete)
+    B, _, nc = p.shape
+    if nc < 3:
+        return np.full(B, min(_SHAPE_K, nc), dtype=np.intp)
+    return _window_from_variogram(_shape_variogram(p, min(nc - 1, _PHASE_NOISE_K)))
 
 
-def _window_from_variogram(D: NDArray[np.floating]) -> int:
-    """Smallest ``argmin_K B(K)`` for ``K = 1 .. len(D)`` (see `_shape_window`)."""
-    Ks = np.arange(1, len(D) + 1, dtype=float)
-    # Σ_{d<K} (K − d) D_d = K · Σ_{d<K} D_d − Σ_{d<K} d · D_d
-    cD = np.concatenate([[0.0], np.cumsum(D)[:-1]])
-    cdD = np.concatenate([[0.0], np.cumsum(Ks * D)[:-1]])
-    B = np.cumsum(D) / Ks - (Ks * cD - cdD) / Ks**2
-    return int(np.argmin(B)) + 1
-
-
-def _estimate_shape(
-    mat: NDArray[np.floating],
-    n_complete: int,
-    P: int,
-    secondary: list[int],  # retained for API stability
-    L: NDArray[np.floating],  # retained for API stability
-    horizon: int,
-) -> tuple[NDArray[np.floating], NDArray[np.floating], int]:
-    """Frozen Shape: global average of within-period proportions.
+def _estimate_shape(M: Float, totals: Float) -> Float:
+    """Frozen Shape: average of the within-period proportions of the last ``K`` cycles.
 
     The Shape is a single fixed vector ``S ∈ Δ^{P−1}`` broadcast across
     all forecast and historical steps.  Earlier versions conditioned on a
@@ -165,30 +162,33 @@ def _estimate_shape(
     consistent with the BBP sub-criticality of the rank-1 residual's
     second singular vector.
 
-    The ``secondary`` and ``L`` parameters are retained for API
-    stability — the rest of the pipeline still uses ``secondary`` for
-    Ridge cross-period lags via ``_compute_cross_periods``.
-
-    Returns
-    -------
-    S_forecast : ndarray, shape (m, P)
-        Per-block forecast Shape, where ``m = ceil(horizon / P)``.
-    S_hist : ndarray, shape (n_complete, P)
-        Per-period historical Shape used for the rank-1 reconstruction
-        residual that drives the phase-noise sampler.
-    m : int
-        Number of period blocks the forecast horizon spans.
+    ``M`` is the folded matrix ``(series, cycle, phase)`` and ``totals`` its
+    cycle totals ``(series, cycle)``.  Cycles whose total is not positive
+    are left out of the window choice and enter the average as a flat
+    ``1 / P``.  Returns the Shape as ``(series, phase)``.
     """
-    K = _shape_window(mat, n_complete)
-    recent = mat[:, -K:]
-    totals = recent.sum(axis=0, keepdims=True)
-    S_global = np.where(totals > _EPS, recent / totals, 1.0 / P).mean(axis=1)
-    S_global /= max(S_global.sum(), _EPS)
+    B, nc, P = M.shape
+    usable = totals > _EPS
+    whole = usable.all(axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        p = np.ascontiguousarray((M / totals[:, :, None]).transpose(0, 2, 1))
+    K = np.minimum(_shape_window(p), nc)
+    if not whole.all():
+        p[~usable[:, None, :].repeat(P, axis=1)] = 1.0 / P
+        for b in np.flatnonzero(~whole).tolist():
+            ok = usable[b]
+            if int(ok.sum()) < 3:
+                K[b] = min(_SHAPE_K, nc)
+                continue
+            p_ok = np.ascontiguousarray((M[b, ok] / totals[b, ok, None]).T)
+            K[b] = min(int(_shape_window(p_ok[None])[0]), nc)
 
-    m = int(np.ceil(horizon / P))
-    S_forecast = np.tile(S_global, (m, 1))
-    S_hist = np.tile(S_global, (n_complete, 1))
-    return S_forecast, S_hist, m
+    S = np.empty((B, P))
+    for kv in np.unique(K).tolist():
+        rows = np.flatnonzero(kv == K)
+        S[rows] = p[rows][:, :, nc - kv :].mean(axis=2)
+    S /= np.maximum(S.sum(axis=1), _EPS)[:, None]
+    return S
 
 
 def _compute_cross_periods(

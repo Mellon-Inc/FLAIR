@@ -1,4 +1,7 @@
-"""Unit tests for flaircast private helper functions."""
+"""Unit tests for flaircast private helper functions.
+
+The pipeline's operators take stacks of series; the tests pass stacks of one.
+"""
 
 import numpy as np
 import pytest
@@ -16,6 +19,7 @@ from flaircast import (
     _ridge_sa,
 )
 from flaircast._level import _mp_median, _optshrink_factor
+from flaircast._stack import _POWER_MIN_SIZE, _rank1_residual
 
 # ── _resolve_freq ───────────────────────────────────────────────────────
 
@@ -84,21 +88,21 @@ class TestBcLambda:
     def test_positive_array_returns_in_range(self):
         rng = np.random.RandomState(42)
         y = rng.exponential(10, 100)
-        lam = _bc_lambda(y)
+        lam = _bc_lambda(y[None])[0]
         assert 0.0 <= lam <= 1.0
 
     def test_few_positives_returns_1(self):
         y = np.array([1.0, 2.0, -5.0, -3.0, -1.0])
-        assert _bc_lambda(y) == 1.0
+        assert _bc_lambda(y[None])[0] == 1.0
 
     def test_all_negative_returns_1(self):
         y = np.array([-5.0, -3.0, -1.0, -10.0])
-        assert _bc_lambda(y) == 1.0
+        assert _bc_lambda(y[None])[0] == 1.0
 
     def test_constant_positive(self):
         # All identical values may cause scipy to fail -> fallback to 1.0
         y = np.full(100, 5.0)
-        lam = _bc_lambda(y)
+        lam = _bc_lambda(y[None])[0]
         assert 0.0 <= lam <= 1.0
 
 
@@ -109,23 +113,23 @@ class TestBoxCox:
     @pytest.mark.parametrize("lam", [0.0, 0.25, 0.5, 0.75, 1.0])
     def test_roundtrip(self, lam):
         y = np.array([1.0, 2.0, 5.0, 10.0, 50.0])
-        z = _bc(y, lam)
-        y_back = _bc_inv(z, lam)
+        z = _bc(y[None], np.array([lam]))
+        y_back = _bc_inv(z[None], np.array([lam]))[0, 0]
         np.testing.assert_allclose(y_back, y, rtol=1e-10)
 
     def test_bc_clamps_negatives(self):
         y = np.array([-5.0, 0.0, 1.0])
-        z = _bc(y, 0.5)
+        z = _bc(y[None], np.array([0.5]))
         assert np.all(np.isfinite(z))
 
     def test_bc_inv_lam_zero_uses_exp(self):
         z = np.array([0.0, 1.0, 2.0])
-        result = _bc_inv(z, 0.0)
+        result = _bc_inv(z[None, None], np.array([0.0]))[0, 0]
         np.testing.assert_allclose(result, np.exp(z))
 
     def test_bc_inv_clips_extreme(self):
         z = np.array([100.0, -100.0])
-        result = _bc_inv(z, 0.0)
+        result = _bc_inv(z[None, None], np.array([0.0]))[0, 0]
         assert np.all(np.isfinite(result))
 
 
@@ -136,12 +140,10 @@ class TestRidgeSA:
     def test_identity_system(self):
         X = np.eye(5)
         y = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
-        beta, loo, gcv_min, Vt, s, d_avg = _ridge_sa(X, y)
-        assert beta.shape == (5,)
-        assert loo.shape == (5,)
-        assert isinstance(gcv_min, float)
-        assert gcv_min >= 0
-        assert Vt.shape[0] == s.shape[0] == d_avg.shape[0]
+        beta, loo, Vt, s, d_avg = _ridge_sa(X[None], y[None])
+        assert beta.shape == (1, 5)
+        assert loo.shape == (1, 5)
+        assert Vt.shape[1] == s.shape[1] == d_avg.shape[1]
 
     def test_simple_regression(self):
         rng = np.random.RandomState(42)
@@ -149,15 +151,15 @@ class TestRidgeSA:
         X = np.column_stack([np.ones(n), np.arange(n, dtype=float) / n])
         true_beta = np.array([3.0, 2.0])
         y = X @ true_beta + rng.normal(0, 0.1, n)
-        beta, _loo, _gcv_min, *_ = _ridge_sa(X, y)
-        np.testing.assert_allclose(beta, true_beta, atol=0.5)
+        beta, *_ = _ridge_sa(X[None], y[None])
+        np.testing.assert_allclose(beta[0], true_beta, atol=0.5)
 
     def test_loo_residuals_reasonable(self):
         rng = np.random.RandomState(42)
         n = 30
         X = np.column_stack([np.ones(n), rng.randn(n)])
         y = 2 * X[:, 1] + rng.normal(0, 0.5, n)
-        _, loo, _, *_ = _ridge_sa(X, y)
+        _, loo, *_ = _ridge_sa(X[None], y[None])
         assert np.all(np.isfinite(loo))
         # LOO residuals should be in a reasonable range
         assert np.std(loo) < 10 * np.std(y)
@@ -168,15 +170,10 @@ class TestRidgeSA:
 
 class TestComputeShape2:
     def test_uniform_level(self):
-        L = np.ones(20)
-        result = _compute_shape2(L, cp=7, n_complete=20)
-        if result is not None:
-            np.testing.assert_allclose(result.mean(), 1.0, atol=1e-5)
-
-    def test_nc2_too_small_returns_none(self):
-        L = np.ones(5)
-        result = _compute_shape2(L, cp=7, n_complete=5)
-        assert result is None  # nc2 = 5 // 7 = 0 < 2
+        L = np.ones((1, 20))
+        S2, flat = _compute_shape2(L, cp=7)
+        assert not flat[0]
+        np.testing.assert_allclose(S2[0], 1.0, atol=1e-5)
 
     def test_periodic_level(self):
         rng = np.random.RandomState(42)
@@ -185,15 +182,26 @@ class TestComputeShape2:
         n_complete = 56  # 8 complete secondary periods
         base_pattern = np.array([1.2, 0.8, 1.0, 1.1, 0.9, 1.3, 0.7])
         L = np.tile(base_pattern, 8) + rng.normal(0, 0.05, n_complete)
-        result = _compute_shape2(L, cp=cp, n_complete=n_complete)
-        assert result is not None
-        np.testing.assert_allclose(result.mean(), 1.0, atol=1e-5)
-        assert result.shape == (cp,)
+        S2, flat = _compute_shape2(L[None], cp=cp)
+        assert not flat[0]
+        np.testing.assert_allclose(S2[0].mean(), 1.0, atol=1e-5)
+        assert S2.shape == (1, cp)
+        assert np.argmax(S2[0]) == 5 and np.argmin(S2[0]) == 6
 
-    def test_zero_level_returns_none(self):
-        L = np.zeros(20)
-        result = _compute_shape2(L, cp=7, n_complete=20)
-        assert result is None
+    def test_zero_level_is_flat(self):
+        # No proportions can be taken of a zero Level: Shape₂ is 1.
+        S2, flat = _compute_shape2(np.zeros((1, 20)), cp=7)
+        assert flat[0]
+        np.testing.assert_array_equal(S2[0], 1.0)
+
+    def test_one_series_per_row(self):
+        rng = np.random.RandomState(0)
+        L = 10.0 + rng.rand(3, 30)
+        L[1] = 0.0
+        S2, flat = _compute_shape2(L, cp=7)
+        assert flat.tolist() == [False, True, False]
+        for b in (0, 2):
+            np.testing.assert_array_equal(S2[b], _compute_shape2(L[b : b + 1], cp=7)[0][0])
 
 
 # ── Gavish-Donoho shrinkage tests ─────────────────────────────────────
@@ -219,19 +227,19 @@ class TestMpMedian:
 
 class TestOptShrinkFactor:
     def test_degenerate_returns_one(self):
-        assert _optshrink_factor(np.zeros(1), P=1, n_complete=10) == 1.0
-        assert _optshrink_factor(np.array([0.0, 0.0]), P=2, n_complete=2) == 1.0
+        assert _optshrink_factor(np.zeros((1, 1)), P=1, n_complete=10)[0] == 1.0
+        assert _optshrink_factor(np.zeros((1, 2)), P=2, n_complete=2)[0] == 1.0
 
     def test_strong_signal_near_one(self):
         # Strong rank-1: sigma_1 >> noise → factor close to 1
         svd_s = np.array([100.0, 1.0, 0.5, 0.3])
-        f = _optshrink_factor(svd_s, P=4, n_complete=100)
+        f = _optshrink_factor(svd_s[None], P=4, n_complete=100)[0]
         assert 0.95 < f <= 1.0
 
     def test_subcritical_returns_one(self):
         # All singular values equal → no spike → factor = 1.0
         svd_s = np.ones(5) * 0.1
-        assert _optshrink_factor(svd_s, P=5, n_complete=5) == 1.0
+        assert _optshrink_factor(svd_s[None], P=5, n_complete=5)[0] == 1.0
 
     def test_in_zero_one_range(self):
         rng = np.random.RandomState(0)
@@ -240,5 +248,61 @@ class TestOptShrinkFactor:
         from scipy.linalg import svdvals
 
         s = svdvals(mat)
-        f = _optshrink_factor(s, P=12, n_complete=50)
+        f = _optshrink_factor(s[None], P=12, n_complete=50)[0]
         assert 0 < f <= 1.0
+
+
+class TestRank1Residual:
+    """``tr G − λ₁`` of a stack of Gram matrices."""
+
+    @staticmethod
+    def _exact(G):
+        return np.trace(G, axis1=1, axis2=2) - np.linalg.eigvalsh(G)[:, -1]
+
+    @staticmethod
+    def _grams(kind, q, n=12, seed=0):
+        rng = np.random.default_rng(seed)
+        if kind == "near_rank_one":  # a positive level times a shape, plus noise
+            A = np.outer(rng.gamma(5.0, 1.0, q), 1 + rng.random(3 * q)) + rng.random((n, q, 3 * q))
+        elif kind == "spread":  # no eigenvalue stands out
+            A = rng.standard_normal((n, q, 3 * q))
+        else:  # two leading eigenvalues that nearly tie
+            U = np.stack([np.linalg.qr(rng.standard_normal((q, q)))[0] for _ in range(n)])
+            lam = np.r_[1.0, 1.0 - 1e-6, np.full(q - 2, 1e-3)]
+            return (U * lam) @ U.transpose(0, 2, 1)
+        return A @ A.transpose(0, 2, 1)
+
+    @pytest.mark.parametrize("q", [2, 7, _POWER_MIN_SIZE - 1, _POWER_MIN_SIZE, 24, 104])
+    @pytest.mark.parametrize("kind", ["near_rank_one", "spread", "near_tie"])
+    def test_matches_the_eigendecomposition(self, kind, q):
+        G = self._grams(kind, q)
+        tr = np.trace(G, axis1=1, axis2=2)
+        np.testing.assert_allclose(
+            _rank1_residual(G), self._exact(G), rtol=0, atol=1e-13 * tr.max()
+        )
+
+    def test_does_not_stop_at_a_smaller_eigenvalue(self):
+        # The start vector (the column of the largest diagonal entry) is an
+        # exact eigenvector, of the second eigenvalue.
+        q = _POWER_MIN_SIZE + 4
+        G = np.ones((1, q, q))
+        G[0, 0, :] = G[0, :, 0] = 0.0
+        G[0, 0, 0] = q / 2
+        np.testing.assert_allclose(_rank1_residual(G), [q / 2], rtol=1e-12)
+
+    def test_rank_one_and_zero(self):
+        q = _POWER_MIN_SIZE + 8
+        u = np.linspace(1.0, 2.0, q)
+        G = np.stack([np.outer(u, u), np.zeros((q, q))])
+        res = _rank1_residual(G)
+        assert res[1] == 0.0
+        assert 0.0 <= res[0] <= 1e-13 * np.trace(G[0])
+
+    @pytest.mark.parametrize("q", [7, 40])
+    def test_one_matrix_per_row(self, q):
+        G = np.concatenate(
+            [self._grams(k, q, n=5) for k in ("near_rank_one", "spread", "near_tie")]
+        )
+        together = _rank1_residual(G)
+        for i in range(len(G)):
+            assert _rank1_residual(G[i : i + 1])[0] == together[i]

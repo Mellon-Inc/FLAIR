@@ -4,7 +4,14 @@ import numpy as np
 import pytest
 
 from flaircast._constants import _PHASE_NOISE_K
-from flaircast._shape import _shape_window, _window_from_variogram
+from flaircast._shape import _shape_window as _shape_window_stack
+from flaircast._shape import _window_from_variogram
+
+
+def _shape_window(mat: np.ndarray, n: int) -> int:
+    """Window of one folded matrix ``(phase, cycle)``, from its first ``n`` cycles."""
+    mat = mat[:, :n]
+    return int(_shape_window_stack((mat / mat.sum(axis=0))[None])[0])
 
 
 def _folded(v_e: float, v_d: float, n: int, P: int = 24, seed: int = 0) -> np.ndarray:
@@ -27,7 +34,7 @@ def test_linear_variogram_gives_k_star(ratio: float) -> None:
     v_e = ratio * v_d
     D = 2 * v_e + np.arange(1, 51) * v_d
     k_star = np.sqrt(3 * v_e / v_d + 0.5)
-    assert abs(_window_from_variogram(D) - k_star) <= 1.0
+    assert abs(_window_from_variogram(D[None])[0] - k_star) <= 1.0
 
 
 def test_b_of_k_matches_backtest_of_k_cycle_mean() -> None:
