@@ -24,7 +24,7 @@ of the Ridge LOOCV residuals, widened per horizon step by the LWCP
 leverages.  Phase noise is sampled, one historical period per path,
 from the relative residuals of the Level × Shape fit, centred per phase.
 
-One SVD. Zero hyperparameters. No neural network. One code path.
+One Ridge. Zero hyperparameters. No neural network. One code path.
 
 Module map (paper section ↔ file):
 

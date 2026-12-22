@@ -6,7 +6,7 @@ This module hosts the per-period Level pipeline:
 - Ridge regression with LOOCV soft-average and LWCP normalization
   (`_ridge_sa`)
 - Gavish-Donoho 2014 optimal Frobenius shrinkage of the rank-1 singular
-  value of the period-folded snapshot (`_optshrink_rank1`)
+  value of the period-folded snapshot (`_optshrink_factor`)
 - Damped-trend coefficient estimator (`_estimate_phi`)
 
 The Level itself (per-period sums of the period-folded matrix) is built
@@ -200,8 +200,8 @@ def _optshrink_factor(svd_s: NDArray[np.floating], P: int, n_complete: int) -> f
 
     Returns ``c ∈ (0, 1]`` such that ``L * c`` is the minimax-optimal
     rank-1 Level under the spiked rectangular model.  The singular
-    values ``svd_s`` come from ``_rank1_shift``'s SVD of the shifted
-    folded matrix — no additional matrix decomposition ("One SVD" principle).
+    values ``svd_s`` are those ``_rank1_shift`` already has for the
+    chosen shift — no additional matrix decomposition.
 
     Falls back to ``1.0`` when the spectrum is degenerate or the top
     singular value is subcritical.
@@ -243,7 +243,7 @@ def _mp_median(beta: float) -> float:
     the implicit equation numerically and cache the result per ``β``.
 
     Used by Gavish–Donoho's median-based noise estimator
-    ``σ̂ = σ_med / √μ_β`` (see :func:`_optshrink_rank1`).
+    ``σ̂ = σ_med / √μ_β`` (see :func:`_optshrink_factor`).
     """
     if beta <= _EPS:
         return 1.0

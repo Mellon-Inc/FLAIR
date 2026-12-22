@@ -9,8 +9,7 @@ Public entry points:
   loop without re-passing them.
 
 Internally, ``forecast()`` is a thin orchestrator over a sequence of
-single-purpose helpers, each of which corresponds to one step of
-Algorithm 1 in the paper:
+single-purpose helpers, one per step of the pipeline:
 
     1. ``_validate_inputs``           — type / shape / value checks
     2. ``_validate_and_clean_exog``   — exog shape checks + NaN impute
@@ -22,9 +21,9 @@ Algorithm 1 in the paper:
     7. ``_build_level_design``        — Ridge feature matrix construction
     8. ``_compute_damped_trend``      — LSR1 boundary extrapolation
     9. ``_compute_lwcp_leverages``    — per-horizon test-point leverage
-    10. ``_sample_level_paths``       — Student-t noise + recursive paths
-    11. ``_phase_noise_sample``       — SVD residual column sampling
-    12. ``_assemble_and_calibrate``   — L × S × (1+ε) + clip + shrinkage
+    10. ``_sample_level_paths``       — bootstrap of LOOCV residuals + recursive paths
+    11. ``_phase_noise_sample``       — rank-1 residual columns, centred per phase
+    12. ``_assemble_and_calibrate``   — L × S × (1+ε) + support clip + integer snap
 """
 
 from __future__ import annotations
@@ -564,7 +563,7 @@ def _phase_noise_sample(
     n_samples: int,
     rng: np.random.RandomState,
 ) -> tuple[NDArray[np.floating], NDArray[np.intp], NDArray[np.intp]]:
-    """Scenario-coherent phase-noise sampling from SVD residual columns.
+    """Scenario-coherent phase-noise sampling from rank-1 residual columns.
 
     ``R[p, k] = (observed − fitted) / max(|fitted|, τ)`` captures
     phase-specific multiplicative noise.  The denominator is clamped at
@@ -577,6 +576,10 @@ def _phase_noise_sample(
     column across every forecast step; this yields scenario-coherent
     sample paths (sample *k* = "history repeats column ``col_idx[k]``")
     rather than mixing historical scenarios within a single path.
+
+    The residuals come from the last ``_PHASE_NOISE_K`` cycles and are
+    centred per phase before sampling, so the noise carries the spread
+    around the frozen Shape and no Shape of its own.
 
     Returns ``(phase_noise, step_idx, phase_idx)``.
     """
@@ -757,7 +760,7 @@ def forecast(
     LOOCV soft-averaged Ridge already shrinks columns whose contribution
     to LOO error is negligible, so noise exog is naturally damped toward
     zero by the regularization that already runs in `_ridge_sa`.  This
-    keeps the "One SVD, One Ridge" property — exog support adds zero
+    keeps the "One Ridge" property — exog support adds zero
     extra Ridge fits, no model selection, no auxiliary state.
 
     The exog signal is aggregated to the per-period (Level) timescale by
@@ -832,9 +835,10 @@ def forecast(
     L = mat.sum(axis=0)
 
     # 5a. Gavish-Donoho 2014 optimal Frobenius shrinkage of the rank-1
-    #     singular value, reusing the SVD that the shift selection
-    #     already computed ("One SVD" principle).  L is collinear with
-    #     σ₁v₁, so the scalar shrinkage factor applies directly.
+    #     singular value, reusing the singular values that the shift
+    #     selection already computed (no further decomposition).  L is
+    #     collinear with σ₁v₁, so the scalar shrinkage factor applies
+    #     directly.
     #     L_raw is kept for phase-noise residuals (Finding 3: using the
     #     shrunk L would bias the residual matrix positive).
     L_raw = L.copy()
@@ -905,7 +909,8 @@ def forecast(
         n_train,
     )
 
-    # 15. Stochastic Level paths (recursive Student-t innovations)
+    # 15. Stochastic Level paths (recursive innovations bootstrapped from the
+    #     LOOCV residuals; Student-t when the residual pool is too small)
     L_paths, nu = _sample_level_paths(
         beta,
         loo_resid,
@@ -945,7 +950,7 @@ def forecast(
     phase_deflate = 1.0 / np.sqrt(1.0 + h_test[step_idx])
     phase_noise = phase_noise * phase_deflate[np.newaxis, :]
 
-    # 18. Multiplicative assembly + clipping + post-hoc shrinkage
+    # 18. Multiplicative assembly + support clip + integer snap
     return _assemble_and_calibrate(
         L_hat_all,
         S_forecast,

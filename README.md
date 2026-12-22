@@ -5,21 +5,21 @@
 [![Python](https://img.shields.io/pypi/pyversions/flaircast)](https://pypi.org/project/flaircast/)
 <a href="https://pepy.tech/projects/flaircast"><img src="https://static.pepy.tech/personalized-badge/flaircast?period=total&units=INTERNATIONAL_SYSTEM&left_color=GRAY&right_color=RED&left_text=downloads" alt="PyPI Downloads"></a>
 [![CI](https://github.com/Mellon-Inc/FLAIR/actions/workflows/ci.yml/badge.svg)](https://github.com/Mellon-Inc/FLAIR/actions/workflows/ci.yml)
-[![License](https://img.shields.io/github/license/Mellon-Inc/FLAIR)](LICENSE)
+[![License](https://img.shields.io/github/license/Mellon-Inc/FLAIR)](https://github.com/Mellon-Inc/FLAIR/blob/main/LICENSE)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Mellon-Inc/FLAIR/blob/main/examples/quickstart.ipynb)
 
-[日本語版はこちら](README_ja.md)
+[日本語版はこちら](https://github.com/Mellon-Inc/FLAIR/blob/main/README_ja.md)
 
 **Factored Level And Interleaved Ridge**: a single-equation time series forecasting method.
 
-Zero hyperparameters. One SVD. CPU only.
+Zero hyperparameters. One Ridge. CPU only.
 
 > **Paper:** *Don't Learn the Shape: Forecasting Periodic Time Series by Rank-1 Decomposition* — Takato Honda, 2026.
 > [arXiv:2605.07222](https://arxiv.org/abs/2605.07222) · [PDF](https://arxiv.org/pdf/2605.07222) · If you use FLAIR in your research, please [cite the paper](#citation).
 
 - **[Chronos Benchmark II](https://github.com/amazon-science/chronos-forecasting)** (27 zero-shot datasets): Agg. Rel. MASE **0.844**, Rel. WQL **0.707** with no pretraining. Level with Chronos-Bolt-Tiny on MASE (0.845); ahead of AutoTheta (0.859), AutoARIMA (0.869) and AutoETS (0.943)
 - **Ahead of PatchTST on [GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval)** (97 configs, 23 datasets): relMASE **0.830** (PatchTST 0.849), relCRPS **0.583** (PatchTST 0.587)
-- **~1000 lines of pure NumPy/SciPy**. No deep learning, no foundation models, no GPU.
+- **Pure NumPy/SciPy**. No deep learning, no foundation models, no GPU.
 
 ## Table of Contents
 
@@ -44,7 +44,7 @@ y(phase, period) = Level(period) × Shape(phase)
 ```
 
 <p align="center">
-  <img src="assets/fig_pipeline.png" alt="FLAIR Pipeline" width="100%">
+  <img src="https://raw.githubusercontent.com/Mellon-Inc/FLAIR/main/assets/fig_pipeline.png" alt="FLAIR Pipeline" width="100%">
 </p>
 
 Shape is structural (not learned), so it does not overfit. Level is a smooth, compressed series (one value per period instead of P values) forecast by Ridge regression. Two compressions happen simultaneously: summing P phases into one Level value reduces noise by ~√P, and forecasting Level requires only ⌈H/P⌉ recursive steps instead of H.
@@ -132,7 +132,7 @@ BIC on the SVD spectrum selects the period that best supports a rank-1 structure
 Evaluated as the [Chronos](https://github.com/amazon-science/chronos-forecasting) authors score the zero-shot benchmark (Ansari et al., 2024): the datasets, horizons and metrics of their `zero-shot.yaml`, with `n_samples=200`. Agg. Relative Score = geometric mean of (method / Seasonal Naive) per dataset. Lower is better.
 
 <p align="center">
-  <img src="assets/fig_chronos.png" alt="Chronos Benchmark" width="85%">
+  <img src="https://raw.githubusercontent.com/Mellon-Inc/FLAIR/main/assets/fig_chronos.png" alt="Chronos Benchmark" width="85%">
 </p>
 
 | Model | Params | Agg. Rel. MASE | Agg. Rel. WQL | Pretrained |
@@ -159,7 +159,7 @@ Chronos and Seasonal Naive results are the files published in [amazon-science/ch
 [GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval). 7 domains, short/medium/long horizons. The FLAIR row is measured with the official evaluation code (see `examples/gift_eval_reproduction.py`):
 
 <p align="center">
-  <img src="assets/fig_benchmark.png" alt="GIFT-Eval Benchmark" width="100%">
+  <img src="https://raw.githubusercontent.com/Mellon-Inc/FLAIR/main/assets/fig_benchmark.png" alt="GIFT-Eval Benchmark" width="100%">
 </p>
 
 | Model | Type | relMASE | relCRPS | Params | GPU |
@@ -183,22 +183,24 @@ Chronos and Seasonal Naive results are the files published in [amazon-science/ch
 
 ### Long-term Forecasting (8 datasets)
 
-Standard benchmark from PatchTST, iTransformer, DLinear, Autoformer. Channel-independent (univariate) evaluation. MSE on StandardScaler-normalized data. Horizons: {96, 192, 336, 720}. The FLAIR column was measured with v0.6.0 and has not been re-run with the current version.
+The long-term benchmark used by PatchTST, iTransformer, DLinear and Autoformer. Every variable is forecast on its own, MSE is computed on series standardised with training-split statistics, and the horizons are {96, 192, 336, 720}.
+
+The FLAIR column is measured with `examples/longterm_reproduction.py` on the usual train / validation / test splits. FLAIR has no look-back parameter, so each forecast uses the whole series before the forecast window, and the point forecast is the median of 200 sample paths. To keep the CPU run short (under 10 minutes on 4 cores), about 200 evenly spaced test windows are scored per horizon, and ECL and Traffic are scored on 50 evenly spaced variables; scoring every test window on ETTh1, ETTh2 and Exchange gives the same averages to three decimals. The other columns are the look-back-96 results listed in the iTransformer paper (Liu et al., ICLR 2024), which score every test window and every variable, so the comparison is indicative.
 
 Average MSE across all 4 horizons:
 
 | Dataset | FLAIR | iTransformer | PatchTST | DLinear | GPU needed |
 |---------|:-----:|:------------:|:--------:|:-------:|:----------:|
-| **ETTh2** | **0.367** | 0.383 | 0.387 | 0.559 | **No** |
-| **ETTm2** | **0.246** | 0.288 | 0.281 | 0.350 | **No** |
-| **Weather** | **0.258** | 0.258 | 0.259 | 0.265 | **No** |
-| **Traffic** | **0.426** | 0.428 | 0.481 | 0.625 | **No** |
-| ECL | 0.208 | **0.178** | 0.205 | 0.212 | Yes |
-| ETTh1 | 0.579 | **0.454** | 0.469 | 0.456 | Yes |
-| ETTm1 | 0.546 | 0.407 | **0.387** | 0.403 | Yes |
-| Exchange | 0.522 | 0.360 | 0.366 | **0.354** | Yes |
+| **Weather** | **0.239** | 0.258 | 0.259 | 0.265 | **No** |
+| ECL | 0.198 | **0.178** | 0.205 | 0.212 | Yes |
+| ETTh1 | 0.466 | **0.454** | 0.469 | 0.456 | Yes |
+| ETTh2 | 0.394 | **0.383** | 0.387 | 0.559 | Yes |
+| ETTm1 | 0.438 | 0.407 | **0.387** | 0.403 | Yes |
+| ETTm2 | 0.306 | 0.288 | **0.281** | 0.350 | Yes |
+| Exchange | 0.500 | 0.360 | 0.366 | **0.354** | Yes |
+| Traffic | 0.449 | **0.428** | 0.481 | 0.625 | Yes |
 
-FLAIR outperforms GPU-trained Transformers on **4 of 8 datasets** (ETTh2, ETTm2, Weather, Traffic). Accuracy is higher on datasets with clear periodicity and lower on non-periodic series (Exchange).
+FLAIR has the lowest MSE on **Weather** and is second, between iTransformer and PatchTST, on ECL and Traffic. On the four ETT datasets it trails the best model by 0.01 to 0.05, and on Exchange, a non-periodic series, by 0.15.
 
 ### Why does FLAIR work?
 

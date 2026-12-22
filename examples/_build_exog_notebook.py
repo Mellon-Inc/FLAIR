@@ -97,7 +97,7 @@ Under the hood:
 - The columns are z-scored using **training-window statistics only** so the Ridge regularization sees comparable scales.
 - The standardized columns are appended directly to the Level Ridge feature matrix — **no separate gating step**.  FLAIR's existing LOOCV soft-averaged Ridge already shrinks columns whose contribution to leave-one-out error is negligible, so noise covariates are naturally damped.
 
-"One SVD, One Ridge" is preserved.  When `X_hist=None` the result is bit-identical to a call without the exog arguments.""",
+"One Ridge" is preserved.  When `X_hist=None` the result is bit-identical to a call without the exog arguments.""",
         cell_id="why-exog",
     ),
     md(

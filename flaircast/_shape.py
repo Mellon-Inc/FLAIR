@@ -8,8 +8,8 @@ Hosts the two Shape stages of the FLAIR pipeline:
   Dirichlet-Multinomial smoothing; the 97-configuration ablation
   showed this refinement is marginally harmful (−0.4 % relMASE,
   −0.9 % relCRPS) because the Prior-centered Ridge already captures
-  weekly structure via cross-period lags, so FLAIR uses one global
-  Shape with no context conditioning.
+  weekly structure via cross-period lags, so FLAIR uses one Shape
+  with no context conditioning.
 
 - `_compute_shape2` — Shape₂ (BIC-gated empirical Bayes shrinkage of a
   secondary periodic Level pattern, e.g. annual seasonality of a daily
@@ -152,8 +152,9 @@ def _estimate_shape(
     L: NDArray[np.floating],  # retained for API stability
     horizon: int,
 ) -> tuple[NDArray[np.floating], NDArray[np.floating], int]:
-    """Frozen Shape: global average of within-period proportions.
+    """Frozen Shape: mean of within-period proportions over the last ``K`` cycles.
 
+    ``K`` is read from the variogram of the proportions (`_shape_window`).
     The Shape is a single fixed vector ``S ∈ Δ^{P−1}`` broadcast across
     all forecast and historical steps.  Earlier versions conditioned on a
     secondary period (e.g. day-of-week for hourly data) via

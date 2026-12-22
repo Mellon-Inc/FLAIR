@@ -12,14 +12,14 @@
 
 **Factored Level And Interleaved Ridge**: 単一方程式の時系列予測手法
 
-ハイパーパラメータ 0。SVD 1回。CPU のみ。
+ハイパーパラメータ 0。Ridge 1回。CPU のみ。
 
 > **論文:** *Don't Learn the Shape: Forecasting Periodic Time Series by Rank-1 Decomposition* (Takato Honda, 2026)
 > [arXiv:2605.07222](https://arxiv.org/abs/2605.07222) · [PDF](https://arxiv.org/pdf/2605.07222) · 研究で FLAIR を使うときは、[Citation](#citation) の論文を引用してください。
 
 - **[Chronos Benchmark II](https://github.com/amazon-science/chronos-forecasting)**（ゼロショット 27 データセット）: 事前学習なしで Agg. Rel. MASE **0.844**、Rel. WQL **0.707**。MASE は Chronos-Bolt-Tiny (0.845) と並び、AutoTheta (0.859)、AutoARIMA (0.869)、AutoETS (0.943) より低い
 - **[GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval) で PatchTST より良い値**（97 構成、23 データセット）: relMASE **0.830** (PatchTST 0.849)、relCRPS **0.583** (PatchTST 0.587)
-- **NumPy/SciPy だけで約 1000 行**。深層学習なし、基盤モデルなし、GPU 不要
+- **NumPy/SciPy だけで実装**。深層学習なし、基盤モデルなし、GPU 不要
 
 ## 目次
 
@@ -183,22 +183,24 @@ Chronos と Seasonal Naive の値は、[amazon-science/chronos-forecasting](http
 
 ### Long-term Forecasting（8 データセット）
 
-PatchTST、iTransformer、DLinear、Autoformer で使われている標準ベンチマークです。チャネル独立（単変量）で評価し、StandardScaler で正規化したデータの MSE を測ります。ホライゾンは {96, 192, 336, 720} です。FLAIR の列は v0.6.0 で測った値で、現在のバージョンでは測り直していません。
+PatchTST、iTransformer、DLinear、Autoformer で使われている Long-term のベンチマークです。変数ごとに単変量で予測し、学習区間の平均と標準偏差で標準化した系列の MSE を測ります。ホライゾンは {96, 192, 336, 720} です。
+
+FLAIR の列は `examples/longterm_reproduction.py` で、通常の学習・検証・テストの分割を使って測りました。FLAIR には look-back のパラメータがないので、各予測では予測する窓より前の系列をすべて使い、200 本のサンプルパスの中央値を点予測にしています。CPU での実行を短く収めるため（4 コアで 10 分未満）、ホライゾンごとに等間隔に選んだ約 200 個のテスト窓で評価し、ECL と Traffic は等間隔に選んだ 50 変数で評価しています。ETTh1、ETTh2、Exchange では、すべてのテスト窓で評価しても平均は小数 3 桁まで同じでした。ほかの列は iTransformer の論文（Liu et al., ICLR 2024）に載っている look-back 96 の結果で、すべてのテスト窓とすべての変数で評価した値です。評価の条件がそろっていないので、比較は目安として見てください。
 
 4 ホライゾンの平均 MSE：
 
 | データセット | FLAIR | iTransformer | PatchTST | DLinear | GPU要否 |
 |-------------|:-----:|:------------:|:--------:|:-------:|:------:|
-| **ETTh2** | **0.367** | 0.383 | 0.387 | 0.559 | **不要** |
-| **ETTm2** | **0.246** | 0.288 | 0.281 | 0.350 | **不要** |
-| **Weather** | **0.258** | 0.258 | 0.259 | 0.265 | **不要** |
-| **Traffic** | **0.426** | 0.428 | 0.481 | 0.625 | **不要** |
-| ECL | 0.208 | **0.178** | 0.205 | 0.212 | 要 |
-| ETTh1 | 0.579 | **0.454** | 0.469 | 0.456 | 要 |
-| ETTm1 | 0.546 | 0.407 | **0.387** | 0.403 | 要 |
-| Exchange | 0.522 | 0.360 | 0.366 | **0.354** | 要 |
+| **Weather** | **0.239** | 0.258 | 0.259 | 0.265 | **不要** |
+| ECL | 0.198 | **0.178** | 0.205 | 0.212 | 要 |
+| ETTh1 | 0.466 | **0.454** | 0.469 | 0.456 | 要 |
+| ETTh2 | 0.394 | **0.383** | 0.387 | 0.559 | 要 |
+| ETTm1 | 0.438 | 0.407 | **0.387** | 0.403 | 要 |
+| ETTm2 | 0.306 | 0.288 | **0.281** | 0.350 | 要 |
+| Exchange | 0.500 | 0.360 | 0.366 | **0.354** | 要 |
+| Traffic | 0.449 | **0.428** | 0.481 | 0.625 | 要 |
 
-FLAIR は **8 データセット中 4 つ**（ETTh2、ETTm2、Weather、Traffic）で、GPU で学習した Transformer を上回ります。周期性のはっきりしたデータセットで精度が高く、非周期的な系列 (Exchange) では低くなります。
+FLAIR は **Weather** で MSE が最も低く、ECL と Traffic では iTransformer と PatchTST の間の 2 番手です。ETT の 4 データセットでは最良のモデルとの差が 0.01〜0.05 で、周期性のない Exchange では 0.15 の差があります。
 
 ### なぜ FLAIR は機能するのか
 
