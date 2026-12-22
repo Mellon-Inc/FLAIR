@@ -1,36 +1,44 @@
-"""Main forecast pipeline.
+"""The forecast pipeline.
 
 Public entry points:
 
-- :func:`forecast` — functional API used by both notebooks and the
-  :class:`FLAIR` wrapper.
+- :func:`forecast_many` — many series per call.
+- :func:`forecast` — one series.
 - :class:`FLAIR` — class wrapper that holds frequency / sample-count /
   seed defaults so users can call ``model.predict(y, horizon)`` in a
   loop without re-passing them.
 
-Internally, ``forecast()`` is a thin orchestrator over a sequence of
-single-purpose helpers, one per step of the pipeline:
+The pipeline is written once, for a stack of series (see `_stack`);
+``forecast`` runs it on a stack of one.  Its steps:
 
-    1. ``_validate_inputs``           — type / shape / value checks
-    2. ``_validate_and_clean_exog``   — exog shape checks + NaN impute
-    3. ``_select_period``             — MDL period selection on the unshifted series
+    1. ``_validate_call``             — type / value checks of the shared arguments
+       ``_validate_series``           — shape / value checks of a series
+       ``_validate_and_clean_exog``   — exog shape checks + NaN impute
+    2. ``_prepare``                   — NaN interpolation, support of the forecast,
+       ``_select_period``               MDL period selection on the unshifted series
+    3. ``_fit``, for series that share the period and the number of cycles:
        ``_rank1_shift``               — location shift where Level × Shape fits best
-    4. ``_degenerate_p1_fallback``    — short-series Gaussian fallback
-    5. ``_aggregate_exog_to_level``   — period-mean aggregation of X
-    6. ``_apply_shape2_deseason``     — Shape₂ deseasonalization of L
-    7. ``_build_level_design``        — Ridge feature matrix construction
-    8. ``_compute_damped_trend``      — LSR1 boundary extrapolation
-    9. ``_compute_lwcp_leverages``    — per-horizon test-point leverage
-    10. ``_sample_level_paths``       — bootstrap of LOOCV residuals + recursive paths
-    11. ``_phase_noise_sample``       — rank-1 residual columns, centred per phase
-    12. ``_assemble_and_calibrate``   — L × S × (1+ε) + support clip + integer snap
+       ``_optshrink_factor``          — shrinkage of the Level
+       ``_estimate_shape``            — frozen Shape
+       ``_compute_shape2``            — Shape₂ deseasonalization of the Level
+       ``_bc_lambda``, ``_bc``        — Box-Cox transform
+       ``_ridge_sa``                  — Level Ridge (with the exogenous columns)
+       ``_estimate_phi``              — damped trend
+    4. ``_sample``                    — Level paths, phase noise, L × S × (1+ε), clip
+
+Series with fewer than ``_MIN_COMPLETE`` complete cycles of every period
+are forecast with ``P = 1`` (the Level Ridge on the raw series), and
+series with fewer than ``_MIN_COMPLETE`` points by ``_sample_short``.
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Sequence
+from typing import Any, NamedTuple
+
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from scipy.linalg import svdvals
 
 from ._constants import (
     _DIFF_TARGET,
@@ -41,24 +49,22 @@ from ._constants import (
     _LEVEL_NOISE_MODE,
     _MAX_COMPLETE,
     _MIN_COMPLETE,
+    _N_ALPHAS,
     _PHASE_NOISE_K,
     _SHIFT_GRID,
     _SHIFT_P1,
 )
+from ._frequency import _get_period, _get_periods
 from ._level import _bc, _bc_inv, _bc_lambda, _estimate_phi, _optshrink_factor, _ridge_sa
-from ._period import _select_period
+from ._period import _period_candidates, _select_period
 from ._shape import _compute_cross_periods, _compute_shape2, _estimate_shape
+from ._stack import _BLOCK_ELEMS, Float, Index, Mask, _blocks, _mv, _rank1_residual
 
 # ── Input validation ───────────────────────────────────────────────────
 
 
-def _validate_inputs(
-    y_raw: ArrayLike,
-    horizon: int,
-    freq: str,
-    n_samples: int,
-) -> NDArray[np.floating]:
-    """Type-check the public arguments and return ``y`` as a 1-D float array."""
+def _validate_call(horizon: int, freq: str, n_samples: int) -> None:
+    """Type-check the arguments that every series of a call shares."""
     if not isinstance(freq, str):
         raise TypeError(f"freq must be a string, got {type(freq).__name__}")
     if not isinstance(horizon, (int, np.integer)):
@@ -69,11 +75,17 @@ def _validate_inputs(
         raise TypeError(f"n_samples must be an integer, got {type(n_samples).__name__}")
     if n_samples < 1:
         raise ValueError(f"n_samples must be >= 1, got {n_samples}")
+
+
+def _validate_series(y_raw: ArrayLike) -> NDArray[np.floating]:
+    """Return ``y`` as a 1-D float array, after checking its shape and values."""
     y_arr = np.asarray(y_raw, dtype=float)
     if y_arr.ndim != 1:
         raise ValueError(f"y must be 1-dimensional, got shape {y_arr.shape}")
     if len(y_arr) == 0:
         raise ValueError("y must not be empty")
+    if np.isinf(y_arr).any():
+        raise ValueError("y must not contain infinite values")
     return y_arr
 
 
@@ -161,6 +173,9 @@ def _validate_and_clean_exog(
             f"X_future columns ({X_future_arr.shape[1]})"
         )
 
+    if np.isinf(X_hist_arr).any() or np.isinf(X_future_arr).any():
+        raise ValueError("X_hist and X_future must not contain infinite values")
+
     n_exog = X_hist_arr.shape[1]
     hist_has_nan = bool(np.isnan(X_hist_arr).any())
     future_has_nan = bool(np.isnan(X_future_arr).any())
@@ -177,12 +192,80 @@ def _validate_and_clean_exog(
     return X_hist_arr, X_future_arr, n_exog
 
 
-# ── y preprocessing ────────────────────────────────────────────────────
+# ── Whole-series statistics and the period (series of equal length) ────
 
 
-def _rank1_shift(
-    y: NDArray[np.floating], P: int
-) -> tuple[NDArray[np.floating], float, NDArray[np.floating] | None, int]:
+def _spread(Y: Float) -> Float:
+    """Scale of each series: its std, or ``max(|mean|, 1)`` for a constant one."""
+    scale = np.std(Y, axis=1)
+    flat = ~np.isfinite(scale) | (scale < _EPS)
+    if flat.any():
+        scale = np.where(flat, np.maximum(np.abs(np.mean(Y, axis=1)), 1.0), scale)
+    return scale  # type: ignore[no-any-return]
+
+
+class _Prep(NamedTuple):
+    """What the pipeline takes from whole series, one entry per series."""
+
+    Y: Float  # the series with NaNs interpolated, (series, n)
+    P: Index  # selected period
+    scale: Float
+    y_min: Float
+    y_floor: Float  # plausible support of the forecast: [y_floor, clip_hi]
+    clip_hi: Float
+    is_int: Mask  # integer-valued observations (count data)
+
+
+def _prepare(Y: Float, horizon: int, candidates: list[int]) -> _Prep:
+    """NaN interpolation, the support of the forecast, and MDL period selection.
+
+    The support is, above, the recent-window maximum plus the recent
+    range; below, 0 for non-negative series and otherwise the lower of the
+    global minimum and the recent minimum minus the recent range, so a
+    declining series is not pinned at its past minimum.  Non-negative series
+    keep the physical floor at 0, not at the observed minimum.  Series that
+    already take negative values get the mirror image of the upper bound,
+    but never a floor above their global minimum (old negatives with a
+    recent positive window must not tighten the support).  The recent-window
+    range floor is ``_EPS_SHAPE`` (scale-free), which pins near-constant
+    tails to their historical value instead of inheriting a spurious ±1
+    margin.  A series without an observation in the recent window has no
+    bounds.
+
+    The period is selected on the unshifted series (the location shift
+    must not decide the period).
+    """
+    n = Y.shape[1]
+    rec = slice(n - min(max(horizon * 2, _PHASE_NOISE_K), n), n)
+    nan = np.isnan(Y)
+    if nan.any():
+        # Bounds and the integer test come from the observed values only.
+        y_hi = np.max(np.where(nan[:, rec], -np.inf, Y[:, rec]), axis=1)
+        y_lo = np.min(np.where(nan[:, rec], np.inf, Y[:, rec]), axis=1)
+        y_min_obs = np.min(np.where(nan, np.inf, Y), axis=1)
+        is_int = np.all((np.round(Y) == Y) | nan, axis=1) & ~nan.all(axis=1)
+        Y = Y.copy()
+        for r in np.flatnonzero(nan.any(axis=1)).tolist():
+            Y[r] = _interp_nan_1d(Y[r])
+        y_min = np.min(Y, axis=1)
+    else:
+        y_hi = np.max(Y[:, rec], axis=1)
+        y_lo = np.min(Y[:, rec], axis=1)
+        y_min = y_min_obs = np.min(Y, axis=1)
+        is_int = np.all(np.round(Y) == Y, axis=1)
+    y_range = np.maximum(y_hi - y_lo, _EPS_SHAPE)
+    y_floor = np.where(y_min_obs >= 0.0, 0.0, np.minimum(y_lo - y_range, y_min_obs))
+    clip_hi = y_hi + y_range
+    unobserved = y_hi == -np.inf
+    if unobserved.any():
+        y_floor[unobserved], clip_hi[unobserved] = -np.inf, np.inf
+    return _Prep(Y, _select_period(Y, candidates), _spread(Y), y_min, y_floor, clip_hi, is_int)
+
+
+# ── Location shift ─────────────────────────────────────────────────────
+
+
+def _rank1_shift(tail: Float, scale: Float, y_min: Float, P: int) -> tuple[Float, Float | None]:
     """Choose the location shift under which ``Level × Shape`` fits best.
 
     ``Level × Shape`` says the folded ``P × n_c`` matrix is rank one.  A
@@ -195,517 +278,586 @@ def _rank1_shift(
     for ``a · y`` is ``a`` times the shift for ``y`` (except for a
     constant series, whose scale falls back to ``max(|mean|, 1)``).
 
-    Without a folded matrix (``P = 1`` or fewer than ``_MIN_COMPLETE``
-    cycles) the shift is ``max(_SHIFT_P1 · std(y) − min(y), 0)``.
+    Without a folded matrix (``P = 1``) the shift is
+    ``max(_SHIFT_P1 · std(y) − min(y), 0)``.
 
-    Returns ``(y + k, k, singular values at k, n_c)``; the singular values
-    are ``None`` when no folded matrix was used.
+    ``tail`` holds the last ``n_c · P`` values of every series; ``scale``
+    and ``y_min`` are the std and the minimum of the whole series.  Returns
+    ``(k, singular values at k)``; the singular values (largest first) are
+    ``None`` when no folded matrix was used.
     """
-    scale = float(np.std(y))
-    if not np.isfinite(scale) or scale < _EPS:
-        scale = max(abs(float(np.mean(y))), 1.0)
-    y_min = float(np.min(y))
-    shifts = sorted({max(c * scale - y_min, 0.0) for c in _SHIFT_GRID})
-    nc = min(len(y) // P, _MAX_COMPLETE) if P > 1 else 0
-    if nc < _MIN_COMPLETE:
-        k = max(_SHIFT_P1 * scale - y_min, 0.0)
-        return y + k, k, None, 0
-    base = y[-(nc * P) :].reshape(nc, P).T
+    if P == 1:
+        return np.maximum(_SHIFT_P1 * scale - y_min, 0.0), None
+    B = tail.shape[0]
+    nc = tail.shape[1] // P
+    grid = np.array(_SHIFT_GRID)
+    cand = np.sort(np.maximum(grid[None, :] * scale[:, None] - y_min[:, None], 0.0), axis=1)
     # The rank-one residual is ``‖A‖_F² − σ₁²`` with ``A = base + k``.  Both
     # follow from the Gram matrix on the smaller side, which is quadratic
     # in ``k``, so one product serves every candidate shift.
     # The product is formed after the smallest shift, so its entries are of
     # the order of the series' spread and not of its (possibly huge) offset.
-    k0 = shifts[0]
-    side = base + k0 if nc >= P else (base + k0).T
-    m = side.shape[1]
-    gram0 = side @ side.T
-    r = side.sum(axis=1)
-    ones = np.ones(len(r))
-    cross = np.outer(r, ones) + np.outer(ones, r)
-    best_rss, best_k, best_eig = np.inf, 0.0, np.zeros(0)
-    min_rel = np.inf
-    for k in shifts:
-        d = k - k0
-        gram = gram0 + d * cross + (d * d * m) * np.outer(ones, ones)
-        eig = np.linalg.eigvalsh(gram)
-        trace = float(np.trace(gram))
-        rss1 = max(trace - float(eig[-1]), 0.0)
-        min_rel = min(min_rel, rss1 / trace if trace > 0 else 0.0)
-        if rss1 < best_rss * (1 - 1e-9):
-            best_rss, best_k, best_eig = rss1, k, eig
-    if min_rel < _GRAM_MIN_REL:
-        # The Gram matrix squares the data, so a residual below about
-        # ``sqrt(eps)`` of the total energy is rounding noise there (e.g. a
-        # large offset with a small seasonal signal).  Score with the SVD.
-        best_rss = np.inf
-        for k in shifts:
-            s = svdvals(base + k)
-            rss1 = float(np.sum(s[1:] ** 2))
-            if rss1 < best_rss * (1 - 1e-9):
-                best_rss, best_k, best_eig = rss1, k, (s**2)[::-1]
-    k = best_k
-    sv = np.sqrt(np.clip(best_eig[::-1], 0.0, None))
-    return y + k, k, sv, nc
+    k0 = cand[:, 0]
+    A0 = tail.reshape(B, nc, P) + k0[:, None, None]
+    if nc >= P:
+        gram0 = np.matmul(A0.transpose(0, 2, 1), A0)
+        r = A0.sum(axis=1)
+        m = nc
+    else:
+        gram0 = np.matmul(A0, A0.transpose(0, 2, 1))
+        r = A0.sum(axis=2)
+        m = P
+    cross = r[:, :, None] + r[:, None, :]
+    q = gram0.shape[1]
+    d = cand - k0[:, None]
+
+    # Only the largest eigenvalue of a candidate's Gram matrix is needed to
+    # score it; the whole spectrum is computed for the chosen shift alone.
+    best_k = np.zeros(B)
+    best_eig = np.zeros((B, q))
+    min_rel = np.full(B, np.inf)
+    for sl in _blocks(B, len(grid) * q * q, _BLOCK_ELEMS * 4):
+        dd = d[sl, :, None, None]
+        gram = gram0[sl, None] + dd * cross[sl, None] + (dd * dd * m)
+        b = gram.shape[0]
+        trace = np.trace(gram, axis1=2, axis2=3)
+        rss1 = _rank1_residual(gram.reshape(-1, q, q)).reshape(b, len(grid))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rel = np.where(trace > 0, rss1 / trace, 0.0)
+        min_rel[sl] = rel.min(axis=1)
+        b_rss = np.full(b, np.inf)
+        b_j = np.zeros(b, dtype=np.intp)
+        for j in range(len(grid)):
+            upd = rss1[:, j] < b_rss * (1 - 1e-9)
+            b_rss = np.where(upd, rss1[:, j], b_rss)
+            b_j = np.where(upd, j, b_j)
+        best_k[sl] = cand[sl][np.arange(b), b_j]
+        best_eig[sl] = np.linalg.eigvalsh(gram[np.arange(b), b_j])
+
+    # The Gram matrix squares the data, so a residual below about
+    # ``sqrt(eps)`` of the total energy is rounding noise there (e.g. a
+    # large offset with a small seasonal signal).  Score with the SVD.
+    low = np.flatnonzero(min_rel < _GRAM_MIN_REL)
+    if len(low):
+        base = tail[low].reshape(len(low), nc, P).transpose(0, 2, 1)
+        b_rss = np.full(len(low), np.inf)
+        for j in range(len(grid)):
+            s = np.linalg.svd(base + cand[low, j, None, None], compute_uv=False)
+            rss1 = np.sum(s[:, 1:] ** 2, axis=1)
+            upd = rss1 < b_rss * (1 - 1e-9)
+            b_rss = np.where(upd, rss1, b_rss)
+            best_k[low[upd]] = cand[low[upd], j]
+            best_eig[low[upd]] = (s[upd] ** 2)[:, ::-1]
+    return best_k, np.sqrt(np.clip(best_eig[:, ::-1], 0.0, None))
 
 
-def _degenerate_p1_fallback(
-    y: NDArray[np.floating],
-    horizon: int,
-    n_samples: int,
-    n: int,
-    y_shift: float,
-    rng: np.random.RandomState,
-) -> NDArray[np.floating]:
-    """Gaussian-noise fallback for series with fewer than ``_MIN_COMPLETE`` periods."""
-    fc = np.full(horizon, y[-1] - y_shift)
-    sigma = float(np.std(np.diff(y[-min(_PHASE_NOISE_K, n) :]))) if n > 1 else 1.0
-    if sigma < _EPS_SHAPE:
-        sigma = _EPS_SHAPE
-    fc_mean = float(fc.mean())
-    return np.clip(  # type: ignore[no-any-return]
-        np.array([fc + rng.normal(0, sigma, horizon) for _ in range(n_samples)]),
-        fc_mean - sigma * 10,
-        fc_mean + sigma * 10,
-    )
+# ── Fit: every step that does not draw random numbers ──────────────────
 
 
-# ── Exogenous aggregation ──────────────────────────────────────────────
+class _Fit(NamedTuple):
+    """Fitted quantities of a stack of series with one period and one number of cycles."""
+
+    P: int
+    nc: int
+    m: int  # forecast cycles, ceil(horizon / P)
+    max_cp: int  # cross-period lag of the Level Ridge (0: none)
+    nu: int  # Student-t degrees of freedom of the Level noise
+    k: Float  # location shift
+    S: Float  # frozen Shape, (series, phase)
+    S2f: Float | None  # Shape₂ of the forecast cycles, (series, m)
+    lam: Float  # Box-Cox lambda
+    last_L: Float  # last Box-Cox Level; the Ridge works on the Level minus it
+    beta: Float  # Ridge coefficients: intercept, trend, lag 1, [cross-period lag], [exog]
+    damped: Float  # damped-trend regressor of the forecast cycles, (series, m)
+    drift: Float | None  # exogenous contribution to the forecast cycles, (series, m)
+    h_test: Float  # LWCP leverages of the forecast cycles, (series, m)
+    L_hist: Float  # last Levels the recursion starts from
+    pool: Float | None  # unit LOO residuals to bootstrap from (None: Student-t)
+    sigma2: Float  # Level noise variance
+    R: Float | None  # phase-noise residuals, (series, cycle, phase)
 
 
-def _aggregate_exog_to_level(
-    X_hist_arr: NDArray[np.floating],
-    X_future_arr: NDArray[np.floating],
-    n_complete: int,
+def _fit(
     P: int,
-    n_exog: int,
-    m: int,
+    secondary: tuple[int, ...],
+    period: int,
+    tail: Float,
+    scale: Float,
+    y_min: Float,
     horizon: int,
-    usable: int,
-) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
-    """Aggregate exog to the per-period (Level) timescale via period mean.
+    X_hist: Float | None = None,
+    X_future: Float | None = None,
+) -> _Fit:
+    """Level × Shape decomposition and the Level Ridge of a stack of series.
 
-    Returns ``(X_L_raw, X_future_L_raw)`` of shapes ``(n_complete, n_exog)``
-    and ``(m, n_exog)`` respectively.  Intra-period variation is dropped
-    by design — exog lives on the same time grid as ``L``.
+    ``tail`` is ``(series, n_c · P)``: the last ``n_c`` complete cycles of
+    series that share the period ``P``.  ``X_hist`` (``(series, n_c · P, k)``)
+    and ``X_future`` (``(series, horizon, k)``) are the exogenous variables.
     """
-    X_hist_trim = X_hist_arr[-usable:]
-    X_L_raw = X_hist_trim.reshape(n_complete, P, n_exog).mean(axis=1)
+    B = tail.shape[0]
+    nc = tail.shape[1] // P
+    m = int(np.ceil(horizon / P))
 
-    X_future_L_raw = np.zeros((m, n_exog))
-    for j in range(m):
-        s_idx = j * P
-        e_idx = min((j + 1) * P, horizon)
-        X_future_L_raw[j] = X_future_arr[s_idx:e_idx].mean(axis=0)
+    # Location shift for the final P: the one under which the folded
+    # matrix is closest to rank one, i.e. where ``Level x Shape`` holds
+    # best.  A truly multiplicative series keeps a shift near zero; an
+    # additive seasonal pattern prefers a large shift (the additive limit).
+    k, sv = _rank1_shift(tail, scale, y_min, P)
 
-    return X_L_raw, X_future_L_raw
+    # Period-folded matrix (series, cycle, phase) and the Level, its cycle totals.
+    M = (tail + k[:, None]).reshape(B, nc, P)
+    L_raw = M.sum(axis=2)
+    # Gavish-Donoho 2014 optimal Frobenius shrinkage of the rank-1
+    # singular value, reusing the singular values that the shift selection
+    # already computed (no further decomposition).  L is collinear with σ₁v₁,
+    # so the scalar shrinkage factor applies directly.  L_raw is kept for
+    # the phase-noise residuals (using the shrunk L would bias the residual
+    # matrix positive).
+    L = L_raw if sv is None else L_raw * _optshrink_factor(sv, P, nc)[:, None]
 
+    # Frozen Shape.  With P = 1 every proportion is 1, and so is the Shape.
+    S = np.ones((B, 1)) if P == 1 else _estimate_shape(M, L_raw)
 
-def _standardize_exog(
-    X_L_raw: NDArray[np.floating],
-    X_future_L_raw: NDArray[np.floating],
-    start: int,
-) -> tuple[NDArray[np.floating], NDArray[np.floating]]:
-    """z-score the exog columns using training statistics only."""
-    mu_X = X_L_raw[start:].mean(axis=0)
-    sd_X = X_L_raw[start:].std(axis=0)
-    sd_X = np.where(sd_X < _EPS, 1.0, sd_X)
-    return (X_L_raw - mu_X) / sd_X, (X_future_L_raw - mu_X) / sd_X
-
-
-# ── Shape₂ deseasonalization ──────────────────────────────────────────
-
-
-def _apply_shape2_deseason(
-    L: NDArray[np.floating],
-    cross_periods: list[int],
-    n_complete: int,
-) -> tuple[NDArray[np.floating], NDArray[np.floating] | None, int]:
-    """Compute Shape₂ for the secondary period and return the deseasonalized Level.
-
-    Returns ``(L_work, S2, cp_main)`` where ``L_work = L / S2[pos]``
-    when Shape₂ is applied (and ``L_work = L`` otherwise), ``S2`` is
-    the per-secondary-phase factor (or ``None``), and ``cp_main`` is
-    the secondary period (or ``0`` if no Shape₂ is applied).
-    """
+    # Cross-period lag and Shape₂ deseasonalization of the Level.
+    cross_periods, max_cp = _compute_cross_periods(list(secondary), P, period, nc)
     cp_main = cross_periods[0] if cross_periods else 0
-    if cp_main < 2:
-        return L, None, 0
-    S2 = _compute_shape2(L, cp_main, n_complete)
-    if S2 is None:
-        return L, None, 0
-    pos = np.arange(n_complete) % cp_main
-    L_work = L / np.maximum(S2[pos], _EPS)
-    return L_work, S2, cp_main
+    S2f = None
+    L_work = L
+    if cp_main >= 2 and nc // cp_main >= 2:
+        S2, _ = _compute_shape2(L, cp_main)
+        L_work = L / np.maximum(S2[:, np.arange(nc) % cp_main], _EPS)
+        S2f = S2[:, (nc + np.arange(m)) % cp_main]
 
+    # Box-Cox transform + innovation centering on the deseasonalized Level.
+    lam = _bc_lambda(L_work)
+    L_bc = _bc(L_work, lam)
+    last_L = L_bc[:, -1]
+    L_innov = L_bc - last_L[:, None]
 
-# ── Level Ridge design matrix and fit ─────────────────────────────────
-
-
-def _build_level_design(
-    L_innov: NDArray[np.floating],
-    X_L_std: NDArray[np.floating] | None,
-    n_complete: int,
-    max_cp: int,
-    n_train: int,
-    nb: int,
-    base: NDArray[np.floating],
-    n_exog: int,
-    start: int,
-) -> tuple[NDArray[np.floating], NDArray[np.floating], bool, int, int]:
-    """Build the Ridge design matrix and the regression target.
-
-    Returns ``(X_full, y_target, is_diff, nf, nf_total)``.
-
-    Under the LSR1 reparameterization (the default), the target is
-    ``ΔL_innov`` and the lag-1 column carries a sign flip so that the
-    Ridge shrinks ``δ₂ = 1 − β₂ → 0`` (random-walk prior).  In the
-    short-series fallback the original ``L_innov`` target and a
-    standard lag-1 column are used.
-
-    Exog columns enter linearly on both sides of the LSR1 rewrite and
-    pass through unchanged — no extra correction is needed when
-    recovering the original parameterization.
-    """
-    n_lag = 1 + (1 if max_cp >= 2 else 0)
-    nf = nb + n_lag
-    nf_total = nf + n_exog
-
-    X_full = np.zeros((n_train, nf_total))
-    X_full[:, :nb] = base[start:]
-    if X_L_std is not None:
-        X_full[:, nf:] = X_L_std[start:]
-
-    if _DIFF_TARGET and n_train >= 3:
-        y_target = np.diff(L_innov[start - 1 :])  # ΔL_innov
-        X_full[:, nb] = -L_innov[start - 1 : -1]  # negated lag-1 → δ₂
-        if max_cp >= 2:
-            X_full[:, nb + 1] = L_innov[start - max_cp : n_complete - max_cp]
-        is_diff = True
-    else:
-        X_full[:, nb] = L_innov[start - 1 : -1]
-        if max_cp >= 2:
-            X_full[:, nb + 1] = L_innov[start - max_cp : n_complete - max_cp]
-        y_target = L_innov[start:]
-        is_diff = False
-
-    return X_full, y_target, is_diff, nf, nf_total
-
-
-def _recover_beta(
-    theta: NDArray[np.floating],
-    is_diff: bool,
-    nb: int,
-) -> NDArray[np.floating]:
-    """Undo the LSR1 reparameterization on the Ridge coefficient vector.
-
-    In diff mode, the Ridge fit produces ``δ₂``; the recovered Level
-    coefficient is ``β₂ = 1 − δ₂``.  Exogenous coefficients pass
-    through unchanged.
-    """
-    beta: NDArray[np.floating] = theta.copy()
+    # Ridge features: intercept, trend, lag-1, optional cross-period lag,
+    # then the exogenous columns.
+    start = max(1, max_cp) if max_cp >= 2 else 1
+    if nc - start < _MIN_COMPLETE and max_cp >= 2:
+        max_cp = 0
+        start = 1
+    n_train = nc - start
+    nb = 2
+    nf = nb + 1 + (1 if max_cp >= 2 else 0)
+    kx = 0 if X_hist is None else X_hist.shape[2]
+    X = np.empty((B, n_train, nf + kx))
+    X[:, :, 0] = 1.0
+    X[:, :, 1] = (np.arange(nc, dtype=float) / nc)[start:]
+    # Under the LSR1 reparameterization (the default), the target is
+    # ``ΔL_innov`` and the lag-1 column carries a sign flip so that the
+    # Ridge shrinks ``δ₂ = 1 − β₂ → 0`` (random-walk prior).  With fewer
+    # than three training cycles the original ``L_innov`` target and a
+    # standard lag-1 column are used.
+    is_diff = _DIFF_TARGET and n_train >= 3
     if is_diff:
-        beta[nb] = 1.0 - theta[nb]
-    return beta
-
-
-# ── Damped trend ───────────────────────────────────────────────────────
-
-
-def _compute_damped_trend(
-    L_bc: NDArray[np.floating],
-    m: int,
-    n_complete: int,
-) -> NDArray[np.floating]:
-    """Compute the damped-trend coefficients for ``m`` forecast steps."""
-    phi = min(_estimate_phi(L_bc), 1.0 - _EPS)  # cap at <1 to avoid 1/(1−φ) blow-up
-    if phi <= _EPS:
-        return np.full(m, (n_complete - 1.0) / n_complete)
-    j = np.arange(1, m + 1, dtype=float)
-    return ((n_complete - 1) + phi * (1.0 - phi**j) / (1.0 - phi)) / n_complete
-
-
-# ── LWCP test-point leverages ──────────────────────────────────────────
-
-
-def _compute_lwcp_leverages(
-    beta: NDArray[np.floating],
-    L_innov: NDArray[np.floating],
-    damped_trend: NDArray[np.floating],
-    X_future_L_std: NDArray[np.floating] | None,
-    Vt_r: NDArray[np.floating],
-    s_r: NDArray[np.floating],
-    d_avg_r: NDArray[np.floating],
-    n_complete: int,
-    m: int,
-    nb: int,
-    nf: int,
-    nf_total: int,
-    max_cp: int,
-    n_train: int,
-) -> NDArray[np.floating]:
-    """Per-horizon LWCP leverages projected through the Ridge SVD.
-
-    ``h_test[j]`` grows with horizon because the trend extrapolates and
-    the lag features become themselves predicted values.  When exog is
-    provided, the standardized future exog row enters the leverage
-    feature vector as well.
-    """
-    h_test = np.empty(m)
-    L_point = np.concatenate([L_innov, np.zeros(m)])
-    for j in range(m):
-        ti = n_complete + j
-        pred_pt = beta[0] + beta[1] * damped_trend[j] + beta[nb] * L_point[ti - 1]
-        if max_cp >= 2:
-            pred_pt += beta[nb + 1] * L_point[ti - max_cp]
-        if X_future_L_std is not None:
-            pred_pt += float(X_future_L_std[j] @ beta[nf:])
-        L_point[ti] = pred_pt
-
-        x_j = np.zeros(nf_total)
-        x_j[0] = 1.0
-        x_j[1] = damped_trend[j]
-        if _DIFF_TARGET and n_train >= 3:
-            x_j[nb] = -L_point[ti - 1]
-        else:
-            x_j[nb] = L_point[ti - 1]
-        if max_cp >= 2:
-            x_j[nb + 1] = L_point[ti - max_cp]
-        if X_future_L_std is not None:
-            x_j[nf:] = X_future_L_std[j]
-
-        v = Vt_r @ x_j
-        u_test = v / np.maximum(s_r, _EPS)
-        h_test[j] = float(np.sum(u_test**2 * d_avg_r))
-
-    return np.clip(h_test, 0.0, 10.0)
-
-
-# ── Stochastic Level paths ─────────────────────────────────────────────
-
-
-def _sample_level_paths(
-    beta: NDArray[np.floating],
-    loo_resid: NDArray[np.floating],
-    h_test: NDArray[np.floating],
-    L_innov: NDArray[np.floating],
-    damped_trend: NDArray[np.floating],
-    X_future_L_std: NDArray[np.floating] | None,
-    n_complete: int,
-    m: int,
-    nb: int,
-    nf: int,
-    max_cp: int,
-    n_samples: int,
-    n_train: int,
-    rng: np.random.RandomState,
-) -> tuple[NDArray[np.floating], int]:
-    """Recursive Level path sampling.
-
-    Default noise model is an empirical bootstrap from the LWCP-normalized
-    LOO residuals: one-step-ahead predictive errors re-sampled with
-    replacement.  This preserves the empirical skew and kurtosis of the
-    training distribution that a parametric Student-t would smooth away.
-
-    Fallback to Student-t (``ν = n_train − p``) when the residual pool
-    is too small (``n_loo < 4``) to bootstrap reliably; Student-t then
-    gives the standard Bayesian-Ridge predictive distribution.
-
-    Returns ``(L_paths, nu)``: the ``(n_samples, n_complete + m)``
-    augmented Level path array and the Student-t degrees of freedom
-    used (so the caller can reuse it for post-hoc shrinkage).
-    """
-    nu = max(n_train - nf, 3)  # floor at 3 for stability
-
-    if _LEVEL_NOISE_MODE == "bootstrap" and len(loo_resid) >= 4:
-        loo_std = max(float(np.std(loo_resid)), _EPS)
-        loo_unit = (loo_resid - float(np.mean(loo_resid))) / loo_std
-        # Use variance (not second moment) to scale: the mean-subtracted
-        # unit residuals have Var=1, so the noise pool should have
-        # Var = Var(loo_resid) × (1 + h_test), not E[r²] × (1 + h_test).
-        sigma2_loo = float(np.var(loo_resid))
-        flat = rng.choice(loo_unit, size=n_samples * m, replace=True)
-        noise_pool = (
-            flat.reshape(n_samples, m) * np.sqrt(sigma2_loo * (1.0 + h_test))[np.newaxis, :]
-        )
+        y_t = np.diff(L_innov[:, start - 1 :], axis=1)
+        X[:, :, nb] = -L_innov[:, start - 1 : -1]
     else:
-        sigma2_loo = float(np.mean(loo_resid**2))
-        noise_pool = (
-            rng.standard_t(df=nu, size=(n_samples, m))
-            * np.sqrt(sigma2_loo * (1.0 + h_test))[np.newaxis, :]
-        )
+        y_t = np.ascontiguousarray(L_innov[:, start:])
+        X[:, :, nb] = L_innov[:, start - 1 : -1]
+    if max_cp >= 2:
+        X[:, :, nb + 1] = L_innov[:, start - max_cp : nc - max_cp]
+    X_fut = None
+    if X_hist is not None and X_future is not None:
+        # Exogenous variables live on the Level's time grid: the mean of each
+        # cycle (intra-cycle variation is dropped by design), z-scored with
+        # the statistics of the training cycles.  They enter linearly on both
+        # sides of the LSR1 rewrite and pass through unchanged.
+        X_lev = X_hist.reshape(B, nc, P, kx).mean(axis=2)
+        X_fut = np.empty((B, m, kx))
+        for j in range(m):
+            X_fut[:, j] = X_future[:, j * P : min((j + 1) * P, horizon)].mean(axis=1)
+        mu = X_lev[:, start:].mean(axis=1)
+        sd = X_lev[:, start:].std(axis=1)
+        sd = np.where(sd < _EPS, 1.0, sd)
+        X[:, :, nf:] = ((X_lev - mu[:, None]) / sd[:, None])[:, start:]
+        X_fut = (X_fut - mu[:, None]) / sd[:, None]
 
-    L_paths = np.column_stack([np.tile(L_innov, (n_samples, 1)), np.zeros((n_samples, m))])
+    # Single Ridge fit (LOOCV soft-average + LWCP normalization).
+    p = nf + kx
+    rank = min(n_train, p)
+    beta = np.empty((B, p))
+    loo = np.empty((B, n_train))
+    Vt = np.empty((B, rank, p))
+    s = np.empty((B, rank))
+    d_avg = np.empty((B, rank))
+    for sl in _blocks(B, n_train * _N_ALPHAS):
+        beta[sl], loo[sl], Vt[sl], s[sl], d_avg[sl] = _ridge_sa(X[sl], y_t[sl])
+    if is_diff:
+        # The Ridge fit produced δ₂; the Level coefficient is β₂ = 1 − δ₂.
+        beta[:, nb] = 1.0 - beta[:, nb]
+    drift = None if X_fut is None else _mv(X_fut, beta[:, nf:])
 
-    for j in range(m):
-        ti = n_complete + j
-        pred = beta[0] + beta[1] * damped_trend[j] + beta[nb] * L_paths[:, ti - 1]
+    # Damped-trend extrapolation of the trend regressor; φ is capped below
+    # 1 to avoid the 1/(1−φ) blow-up.
+    phi = np.minimum(_estimate_phi(L_bc), 1.0 - _EPS)
+    steps = np.arange(1, m + 1, dtype=float)
+    with np.errstate(invalid="ignore"):
+        ph = phi[:, None]
+        damped = ((nc - 1) + ph * (1.0 - np.power(ph, steps[None, :])) / (1.0 - ph)) / nc
+    damped = np.where((phi <= _EPS)[:, None], (nc - 1.0) / nc, damped)
+
+    # Per-horizon LWCP leverages projected through the Ridge SVD, along the
+    # point path.  They grow with the horizon because the trend extrapolates
+    # and the lag features become themselves predicted values.
+    hist = max(1, max_cp)
+    Lp = np.concatenate([L_innov[:, nc - hist :], np.zeros((B, m))], axis=1)
+    h_test = np.empty((B, m))
+    proj = Vt / np.maximum(s, _EPS)[:, :, None]
+    x_j = np.zeros((B, p))
+    x_j[:, 0] = 1.0
+    for jj in range(m):
+        ti = hist + jj
+        pred = beta[:, 0] + beta[:, 1] * damped[:, jj] + beta[:, nb] * Lp[:, ti - 1]
         if max_cp >= 2:
-            pred += beta[nb + 1] * L_paths[:, ti - max_cp]
-        if X_future_L_std is not None:
-            pred += float(X_future_L_std[j] @ beta[nf:])
-        L_paths[:, ti] = pred + noise_pool[:, j]
+            pred = pred + beta[:, nb + 1] * Lp[:, ti - max_cp]
+        if drift is not None and X_fut is not None:
+            pred = pred + drift[:, jj]
+            x_j[:, nf:] = X_fut[:, jj]
+        Lp[:, ti] = pred
+        x_j[:, 1] = damped[:, jj]
+        x_j[:, nb] = -Lp[:, ti - 1] if is_diff else Lp[:, ti - 1]
+        if max_cp >= 2:
+            x_j[:, nb + 1] = Lp[:, ti - max_cp]
+        u = _mv(proj, x_j)
+        h_test[:, jj] = np.sum(u**2 * d_avg, axis=1)
+    h_test = np.clip(h_test, 0.0, 10.0)
 
-    return L_paths, nu
+    # Level noise.  Default: empirical bootstrap from the LWCP-normalized
+    # LOO residuals (one-step-ahead predictive errors), which preserves the
+    # skew and kurtosis a parametric Student-t would smooth away.  The
+    # mean-subtracted unit residuals have Var = 1, so the noise is scaled by
+    # the variance (not the second moment) of the residuals.  With a pool
+    # too small to bootstrap (fewer than 4), Student-t with ν = n_train − p
+    # gives the standard Bayesian-Ridge predictive distribution.
+    pool = None
+    if _LEVEL_NOISE_MODE == "bootstrap" and n_train >= 4:
+        loo_std = np.maximum(np.std(loo, axis=1), _EPS)
+        pool = (loo - np.mean(loo, axis=1)[:, None]) / loo_std[:, None]
+        sigma2 = np.var(loo, axis=1)
+    else:
+        sigma2 = np.mean(loo**2, axis=1)
+
+    # Phase noise: ``R = (observed − fitted) / max(|fitted|, τ)`` over the
+    # last cycles captures phase-specific multiplicative noise.  The
+    # denominator is clamped at ``τ = 0.1 · median(|fitted|)`` — a robust
+    # scale-aware floor that prevents relative residuals from exploding
+    # when a cell is near zero (sparse count data, low-phase peaks).
+    R = None
+    if P > 1:
+        K_r = min(_PHASE_NOISE_K, nc)
+        fitted = S[:, None, :] * L_raw[:, nc - K_r :, None]
+        fr = np.abs(fitted)
+        flat = fr.reshape(B, -1)
+        clamp = np.maximum(np.median(flat, axis=1) * 0.1, _EPS_BOXCOX)
+        for b in np.flatnonzero(~(flat > _EPS).all(axis=1)).tolist():
+            vals = flat[b][flat[b] > _EPS]
+            clamp[b] = max(float(np.median(vals)) * 0.1, _EPS_BOXCOX) if len(vals) else _EPS_BOXCOX
+        R = (M[:, nc - K_r :, :] - fitted) / np.maximum(fr, clamp[:, None, None])
+        # Centre each phase's residuals.  Any per-phase offset left in R is
+        # Shape information (the average Shape of the last ``K_r`` cycles
+        # minus the frozen Shape), and keeping it would let the noise layer
+        # put a ``K_r``-cycle Shape back into the forecast, undoing the
+        # choice of ``K`` in ``_estimate_shape``.  The noise layer only
+        # carries spread around the frozen Shape.
+        if K_r >= 2:
+            R = R - R.mean(axis=1, keepdims=True)
+
+    return _Fit(
+        P=P,
+        nc=nc,
+        m=m,
+        max_cp=max_cp,
+        nu=max(n_train - nf, 3),  # floor at 3 for stability
+        k=k,
+        S=S,
+        S2f=S2f,
+        lam=lam,
+        last_L=last_L,
+        beta=beta,
+        damped=damped,
+        drift=drift,
+        h_test=h_test,
+        L_hist=L_innov[:, nc - hist :],
+        pool=pool,
+        sigma2=sigma2,
+        R=R,
+    )
 
 
-# ── Phase noise ────────────────────────────────────────────────────────
+# ── Sample: the steps that draw random numbers ─────────────────────────
 
 
-def _phase_noise_sample(
-    mat: NDArray[np.floating],
-    S_hist: NDArray[np.floating],
-    L: NDArray[np.floating],
-    n_complete: int,
-    P: int,
+def _sample(
+    fit: _Fit,
+    rows: slice,
+    y_floor: Float,
+    clip_hi: Float,
+    is_int: Mask,
+    seeds: list[int | None],
     horizon: int,
-    m: int,  # kept for API stability
     n_samples: int,
-    rng: np.random.RandomState,
-) -> tuple[NDArray[np.floating], NDArray[np.intp], NDArray[np.intp]]:
-    """Scenario-coherent phase-noise sampling from rank-1 residual columns.
+    rs: np.random.RandomState,
+) -> Float:
+    """Sample paths of the given rows of a fit, ``(series, n_samples, horizon)``.
 
-    ``R[p, k] = (observed − fitted) / max(|fitted|, τ)`` captures
-    phase-specific multiplicative noise.  The denominator is clamped at
-    ``τ = 0.1 · median(|fitted|)`` — a robust scale-aware floor that
-    prevents relative residuals from exploding when a cell is near zero
-    (sparse count data, low-phase peaks) while preserving the
-    heteroscedastic scaling on normal cells.
-
-    Each sample draws **one** historical period index and reuses that
-    column across every forecast step; this yields scenario-coherent
-    sample paths (sample *k* = "history repeats column ``col_idx[k]``")
-    rather than mixing historical scenarios within a single path.
-
-    The residuals come from the last ``_PHASE_NOISE_K`` cycles and are
-    centred per phase before sampling, so the noise carries the spread
-    around the frozen Shape and no Shape of its own.
-
-    Returns ``(phase_noise, step_idx, phase_idx)``.
+    Level paths by recursion on the Ridge, inverse Box-Cox, Shape₂, then
+    ``Level × Shape × (1 + phase noise)`` minus the location shift, clipped
+    to the plausible support.
     """
-    fitted_mat = S_hist.T * L
-    E = mat - fitted_mat
-    K_r = min(_PHASE_NOISE_K, n_complete)
-    fitted_recent = np.abs(fitted_mat[:, -K_r:])
-    fitted_clamp = (
-        max(float(np.median(fitted_recent[fitted_recent > _EPS])) * 0.1, _EPS_BOXCOX)
-        if (fitted_recent > _EPS).any()
-        else _EPS_BOXCOX
+    P, m, max_cp = fit.P, fit.m, fit.max_cp
+    beta, damped, h_test, L_hist = (
+        fit.beta[rows],
+        fit.damped[rows],
+        fit.h_test[rows],
+        fit.L_hist[rows],
     )
-    R = E[:, -K_r:] / np.maximum(fitted_recent, fitted_clamp)
-    # Centre each phase's residuals.  Any per-phase offset left in R is
-    # Shape information (the average Shape of the last ``K_r`` cycles
-    # minus the frozen Shape), and keeping it would let the noise layer
-    # put a ``K_r``-cycle Shape back into the forecast, undoing the choice
-    # of ``K`` in ``_estimate_shape``.  The noise layer only carries
-    # spread around the frozen Shape.
-    if K_r >= 2:
-        R = R - R.mean(axis=1, keepdims=True)
+    B = beta.shape[0]
+    K_r = min(_PHASE_NOISE_K, fit.nc)
 
-    step_idx = np.arange(horizon) // P
-    phase_idx = np.arange(horizon) % P
+    # Random draws: one stream per series, so a forecast does not depend on
+    # the stack.  Level noise first, then one historical cycle per sample
+    # path for the phase noise.
+    noise = np.empty((B, n_samples, m))
+    col = np.empty((B, n_samples), dtype=np.intp)
+    pool = None if fit.pool is None else fit.pool[rows]
+    for b in range(B):
+        rs.seed(seeds[b])
+        if pool is not None:
+            noise[b] = rs.choice(pool[b], size=n_samples * m, replace=True).reshape(n_samples, m)
+        else:
+            noise[b] = rs.standard_t(df=fit.nu, size=(n_samples, m))
+        if P > 1:
+            col[b] = rs.randint(0, K_r, size=n_samples)
+    noise *= np.sqrt(fit.sigma2[rows, None] * (1.0 + h_test))[:, None, :]
 
-    # Scenario-coherent column sampling: one historical period per sample,
-    # reused across all forecast periods.  Numpy broadcasting turns the
-    # ``(n_samples,)`` column indices into full ``(n_samples, horizon)``
-    # phase noise via outer-style indexing.
-    col_idx_per_sample = rng.randint(0, K_r, size=n_samples)
-    phase_noise = R[phase_idx[np.newaxis, :], col_idx_per_sample[:, np.newaxis]]
-    return phase_noise, step_idx, phase_idx
+    # Recursive Level paths.
+    Lf = np.empty((B, n_samples, m))
+    drift = None if fit.drift is None else fit.drift[rows]
+    hist = L_hist.shape[1]
+    for jj in range(m):
+        c0 = (beta[:, 0] + beta[:, 1] * damped[:, jj])[:, None]
+        pred = c0 + beta[:, 2, None] * (Lf[:, :, jj - 1] if jj >= 1 else L_hist[:, -1:])
+        if max_cp >= 2:
+            lag = Lf[:, :, jj - max_cp] if jj >= max_cp else L_hist[:, hist + jj - max_cp, None]
+            pred = pred + beta[:, 3, None] * lag
+        if drift is not None:
+            pred = pred + drift[:, jj, None]
+        Lf[:, :, jj] = pred + noise[:, :, jj]
 
+    # Inverse Box-Cox + re-seasonalize via Shape₂.
+    L_hat = _bc_inv(Lf + fit.last_L[rows, None, None], fit.lam[rows])
+    if fit.S2f is not None:
+        L_hat = L_hat * fit.S2f[rows, None, :]
 
-# ── Sample assembly + post-hoc calibration ────────────────────────────
+    k = fit.k[rows]
+    if fit.R is None:
+        # P = 1: the Shape and (1 + phase noise) are exactly 1.
+        samples = L_hat[:, :, :horizon] - k[:, None, None]
+    else:
+        # Scenario-coherent phase noise: each sample path reuses one
+        # historical cycle across every forecast step ("history repeats
+        # cycle ``col``") rather than mixing cycles within a path.
+        step = np.arange(horizon) // P
+        phase = np.arange(horizon) % P
+        pn = fit.R[rows][np.arange(B)[:, None, None], col[:, :, None], phase[None, None, :]]
+        # Horizon-adaptive deflation.  The Level paths already widen with
+        # the horizon via ``sqrt(1 + h_test)``; phase noise at full
+        # historical magnitude would compound with it and over-disperse the
+        # tails.  Dividing by ``sqrt(1 + h_test)`` leaves the total spread
+        # growing at the rate set by the LWCP leverages alone.
+        pn = pn * (1.0 / np.sqrt(1.0 + h_test[:, step]))[:, None, :]
+        shape = fit.S[rows][:, phase][:, None, :]
+        samples = L_hat[:, :, step] * shape * (1 + pn) - k[:, None, None]
 
-
-def _assemble_and_calibrate(
-    L_hat_all: NDArray[np.floating],
-    S_forecast: NDArray[np.floating],
-    phase_noise: NDArray[np.floating],
-    step_idx: NDArray[np.intp],
-    phase_idx: NDArray[np.intp],
-    y_arr: NDArray[np.floating],
-    y_shift: float,
-    P: int,  # kept for signature stability
-    horizon: int,
-    nu: int,
-) -> NDArray[np.floating]:
-    """Combine Level × Shape × (1 + phase_noise), clip, and shrink intervals.
-
-    Four post-processing steps:
-
-    1. Multiplicative assembly with the per-block Shape vector and the
-       sampled phase noise; subtract the location shift.
-    2. Clip to a plausible support: above, the recent-window maximum
-       plus the recent range; below, 0 for non-negative series and otherwise
-       the lower of the global minimum and the recent minimum minus the
-       recent range, so a declining
-       series is not pinned at its past minimum.  The recent-window range floor
-       is ``_EPS_SHAPE`` (scale-free), which pins near-constant tails to
-       their historical value instead of inheriting a spurious ±1 margin.
-    3. Integer snap: if the observed series is strictly integer-valued
-       (count data), round samples to the nearest integer so the
-       predictive distribution lives in the same ambient space as the
-       observations.
-    4. Post-hoc Student-t shrinkage toward the median (only when
-       ``_LEVEL_NOISE_MODE == "t"`` and ``ν < 50``) to remove the
-       heavy-tail variance inflation while preserving the median
-       exactly — a monotone, centered transform.  Not applied under
-       the empirical bootstrap noise model because bootstrap samples
-       already have unit variance by construction.
-    """
-    S_h = S_forecast[step_idx, phase_idx]
-    samples = L_hat_all[:, step_idx] * S_h[np.newaxis, :] * (1 + phase_noise) - y_shift
-
-    # Clip to a plausible support.  The lower bound ``y_floor`` is 0
-    # for non-negative series (a physical constraint that prevents
-    # negative forecasts) and never above the global observed minimum
-    # for series with negative values.  The upper
-    # bound is the recent-window maximum plus one range, preventing
-    # unbounded extrapolation from Box-Cox inverse overflow.  No
-    # symmetric lower-range clip is applied: the bootstrap predictive
-    # distribution's lower tail is preserved so quantile calibration
-    # is not distorted by truncation.
-    lookback = min(max(horizon * 2, _PHASE_NOISE_K), len(y_arr))
-    rec = y_arr[-lookback:]
-    valid_rec = rec[~np.isnan(rec)]
-    valid_all = y_arr[~np.isnan(y_arr)]
-    if len(valid_rec) > 0 and len(valid_all) > 0:
-        y_hi = float(np.max(valid_rec))
-        y_lo = float(np.min(valid_rec))
-        y_range = max(y_hi - y_lo, _EPS_SHAPE)
-        # Non-negative series keep the physical floor at 0, not at the
-        # observed minimum: a declining series must be able to go below
-        # anything it has shown so far.  Series that already take
-        # negative values get the mirror image of the upper bound, but
-        # never a floor above their global minimum (old negatives with a
-        # recent positive window must not tighten the support).
-        y_min_all = float(np.min(valid_all))
-        y_floor = 0.0 if y_min_all >= 0.0 else min(y_lo - y_range, y_min_all)
-        samples = np.clip(samples, y_floor, y_hi + y_range)
-
-    # Integer snap for strictly integer-valued observations (count data).
-    # Observations and forecasts must live in the same ambient space.
-    if len(valid_all) > 0 and np.all(valid_all == np.round(valid_all)):
+    # Clip to the plausible support (see ``_prepare``).  The upper bound
+    # prevents unbounded extrapolation from Box-Cox inverse overflow.
+    samples = np.clip(samples, y_floor[:, None, None], clip_hi[:, None, None])
+    # Integer snap for strictly integer-valued observations (count data):
+    # observations and forecasts must live in the same ambient space.
+    if is_int.all():
         samples = np.round(samples)
-
-    # Post-hoc Student-t shrinkage — only meaningful for the parametric
-    # Student-t noise mode.  Empirical bootstrap samples already have
-    # unit variance by construction, so no shrinkage is needed.
-    if _LEVEL_NOISE_MODE == "t" and nu < 50:
-        shrink = np.sqrt(max(nu - 2.0, 0.5) / nu)
-        med = np.median(samples, axis=0, keepdims=True)
+    elif is_int.any():
+        samples[is_int] = np.round(samples[is_int])
+    # Post-hoc Student-t shrinkage toward the median — only meaningful for
+    # the parametric Student-t noise mode.  Empirical bootstrap samples
+    # already have unit variance by construction.
+    if _LEVEL_NOISE_MODE == "t" and fit.nu < 50:
+        shrink = np.sqrt(max(fit.nu - 2.0, 0.5) / fit.nu)
+        med = np.median(samples, axis=1, keepdims=True)
         samples = med + shrink * (samples - med)
+    # Map residual NaN/inf to the clip bounds rather than zero so overflow
+    # samples stay at the edge of historical support.
+    if not np.isfinite(samples).all():
+        for b in np.flatnonzero(~np.isfinite(samples).all(axis=(1, 2))).tolist():
+            hi = float(clip_hi[b]) if np.isfinite(clip_hi[b]) else 0.0
+            samples[b] = np.nan_to_num(samples[b], nan=0.0, posinf=hi, neginf=0.0)
+    return samples
 
-    # Map residual NaN/inf to the clip bounds rather than zero so
-    # overflow samples stay at the edge of historical support.
-    clip_hi = float(y_hi + y_range) if len(valid_rec) > 0 else 0.0
-    return np.asarray(
-        np.nan_to_num(samples, nan=0.0, posinf=clip_hi, neginf=0.0),
-        dtype=np.float64,
-    )
+
+def _sample_short(
+    Y: Float,
+    horizon: int,
+    n_samples: int,
+    seeds: list[int | None],
+    rs: np.random.RandomState,
+) -> Float:
+    """Forecast of series with fewer than ``_MIN_COMPLETE`` points.
+
+    There is nothing to fit: the last value, with Gaussian noise of the
+    spread of the differences (1 for a single point).
+    """
+    B, n = Y.shape
+    if np.isnan(Y).any():
+        Y = np.stack([_interp_nan_1d(y) for y in Y])
+    k, _ = _rank1_shift(Y, _spread(Y), np.min(Y, axis=1), 1)
+    Yk = Y + k[:, None]
+    fc = np.repeat((Yk[:, -1] - k)[:, None], horizon, axis=1)
+    sigma = np.std(np.diff(Yk, axis=1), axis=1) if n > 1 else np.ones(B)
+    sigma = np.where(sigma < _EPS_SHAPE, _EPS_SHAPE, sigma)
+    samples = np.empty((B, n_samples, horizon))
+    for b in range(B):
+        rs.seed(seeds[b])
+        samples[b] = fc[b] + rs.normal(0, sigma[b], (n_samples, horizon))
+    centre = fc.mean(axis=1)
+    lo, hi = centre - sigma * 10, centre + sigma * 10
+    return np.clip(samples, lo[:, None, None], hi[:, None, None])  # type: ignore[no-any-return]
 
 
-# ── Public orchestrator ────────────────────────────────────────────────
+# ── Public entry points ────────────────────────────────────────────────
+
+
+def forecast_many(
+    ys: Sequence[ArrayLike],
+    horizon: int,
+    freq: str,
+    n_samples: int = 200,
+    seeds: Sequence[int | None] | int | None = None,
+    X_hist: Sequence[ArrayLike | None] | None = None,
+    X_future: Sequence[ArrayLike | None] | None = None,
+) -> list[NDArray[np.floating]]:
+    """Generate probabilistic forecasts for many univariate time series.
+
+    The series are forecast independently: ``out[i]`` is what
+    :func:`forecast` returns for ``ys[i]`` with ``seeds[i]`` (and
+    ``X_hist[i]``, ``X_future[i]``), and it does not depend on which other
+    series are in the call.  One call for many series is much faster than
+    one call per series, most of all for short series.
+
+    Parameters
+    ----------
+    ys : sequence of array-like
+        The series; lengths may differ.
+    horizon, freq, n_samples
+        As in :func:`forecast`, shared by all series.
+    seeds : sequence of int or None, int or None
+        One seed per series, or one value used for every series.
+    X_hist, X_future : sequence of array-like or None, optional
+        Exogenous variables as in :func:`forecast`, one entry per series
+        (``None`` for a series without).  Must be provided together.
+
+    Returns
+    -------
+    list of ndarray, each of shape (n_samples, horizon)
+        Probabilistic forecast sample paths of every series.
+    """
+    _validate_call(horizon, freq, n_samples)
+    arrs = [_validate_series(y) for y in ys]
+    N = len(arrs)
+    if seeds is None or isinstance(seeds, (int, np.integer)):
+        seed_list: list[int | None] = [seeds] * N  # type: ignore[list-item]
+    else:
+        seed_list = list(seeds)
+        if len(seed_list) != N:
+            raise ValueError(f"seeds has {len(seed_list)} entries for {N} series")
+    if (X_hist is None) != (X_future is None):
+        raise ValueError("X_hist and X_future must be provided together")
+    x_hist: list[Float | None] = [None] * N
+    x_future: list[Float | None] = [None] * N
+    n_exog = np.zeros(N, dtype=np.intp)
+    if X_hist is not None and X_future is not None:
+        if len(X_hist) != N or len(X_future) != N:
+            raise ValueError(
+                f"X_hist and X_future have {len(X_hist)} and {len(X_future)} entries "
+                f"for {N} series"
+            )
+        for i, (xh, xf) in enumerate(zip(X_hist, X_future)):
+            x_hist[i], x_future[i], n_exog[i] = _validate_and_clean_exog(
+                xh, xf, len(arrs[i]), horizon
+            )
+
+    out: list[NDArray[np.floating] | None] = [None] * N
+    rs = np.random.RandomState(0)  # re-seeded for every series
+    period = _get_period(freq)
+    cal = _get_periods(freq)
+    by_len: dict[int, list[int]] = defaultdict(list)
+    for i, a in enumerate(arrs):
+        by_len[len(a)].append(i)
+
+    # Series of equal length share period selection.  They are then grouped
+    # by what fixes the shapes of the remaining steps: the period, the
+    # secondary periods, the number of cycles and of exogenous variables.
+    Group = tuple[int, tuple[int, ...], int, int]
+    groups: dict[Group, list[tuple[NDArray[Any], ...]]] = defaultdict(list)
+    for n, members in by_len.items():
+        if n < _MIN_COMPLETE:
+            Y = np.stack([arrs[i] for i in members])
+            short = _sample_short(Y, horizon, n_samples, [seed_list[i] for i in members], rs)
+            for b, i in enumerate(members):
+                out[i] = short[b]
+            continue
+        candidates = _period_candidates(n, period, cal)
+        for bl in _blocks(len(members), n, _BLOCK_ELEMS * 4):
+            sub = np.array(members[bl], dtype=np.intp)
+            prep = _prepare(np.stack([arrs[i] for i in sub.tolist()]), horizon, candidates)
+            kx = n_exog[sub]
+            for P, k in sorted(set(zip(prep.P.tolist(), kx.tolist()))):
+                rows = np.flatnonzero((prep.P == P) & (kx == k))
+                secondary = tuple(p for p in cal if p > P) if candidates else ()
+                n_complete = n // P
+                if P > 1:
+                    # Ridge DoF guard.  The Level Ridge LOOCV is stable when
+                    # the max leverage ``h_ii ≤ 0.5``, which requires
+                    # ``n_train ≥ 2p`` for ``p`` Ridge features (intercept +
+                    # trend + lag-1 + optional cross-period lag + exog).  With
+                    # fewer complete cycles the LOOCV residuals are dominated
+                    # by leverage and the predictive intervals blow up, so the
+                    # series is forecast without a period.
+                    _, max_cp = _compute_cross_periods(list(secondary), P, period, n_complete)
+                    start = max_cp if max_cp >= 2 else 1
+                    if n_complete - start < 2 * (3 + (1 if max_cp >= 2 else 0) + k):
+                        P, secondary, n_complete = 1, (), n
+                # Cap the cycles (memory / runtime guard).
+                nc = min(n_complete, _MAX_COMPLETE)
+                cols = (sub, prep.Y[:, n - nc * P :], *prep[2:])
+                groups[(P, secondary, nc, k)].append(tuple(c[rows] for c in cols))
+
+    for (P, secondary, nc, k), parts in groups.items():
+        if len(parts) > 1:
+            parts = [tuple(np.concatenate(c) for c in zip(*parts))]
+        idx, tail, scale, y_min, y_floor, clip_hi, is_int = parts[0]
+        m = int(np.ceil(horizon / P))
+        for fl in _blocks(len(idx), nc * P * (1 + k), _BLOCK_ELEMS * 2):
+            ids = idx[fl].tolist()
+            XH = XF = None
+            if k:
+                XH = np.stack([x_hist[i][-(nc * P) :] for i in ids])  # type: ignore[index]
+                XF = np.stack([x_future[i] for i in ids])  # type: ignore[misc]
+            fit = _fit(P, secondary, period, tail[fl], scale[fl], y_min[fl], horizon, XH, XF)
+            lo, hi, snap = y_floor[fl], clip_hi[fl], is_int[fl]
+            for sl in _blocks(len(ids), n_samples * max(horizon, m)):
+                sids = ids[sl]
+                sseeds = [seed_list[i] for i in sids]
+                samples = _sample(
+                    fit, sl, lo[sl], hi[sl], snap[sl], sseeds, horizon, n_samples, rs
+                )
+                for b, i in enumerate(sids):
+                    out[i] = samples[b]
+    return out  # type: ignore[return-value]
 
 
 def forecast(
@@ -722,7 +874,7 @@ def forecast(
     Parameters
     ----------
     y_raw : array-like, shape (n,)
-        Historical observations.
+        Historical observations.  NaNs are interpolated.
     horizon : int
         Number of steps to forecast.
     freq : str
@@ -750,7 +902,8 @@ def forecast(
     TypeError
         If freq is not a string, or horizon/n_samples are not integers.
     ValueError
-        If horizon < 1, n_samples < 1, y is empty, or y is not 1-dimensional.
+        If horizon < 1, n_samples < 1, y is empty, not 1-dimensional or
+        contains infinite values.
         If only one of X_hist/X_future is provided, or shapes are inconsistent.
 
     Notes
@@ -767,202 +920,15 @@ def forecast(
     taking the mean of each P-block.  Intra-period variation in X is not
     captured by this design.
     """
-    # 1. Validate basic inputs and exog shapes
-    y_arr = _validate_inputs(y_raw, horizon, freq, n_samples)
-    X_hist_arr, X_future_arr, n_exog = _validate_and_clean_exog(
-        X_hist, X_future, len(y_arr), horizon
-    )
-
-    rng = np.random.RandomState(seed)
-
-    # 2. Preprocess y: NaN interp, then MDL period selection on the
-    #    unshifted series (the location shift must not decide the period).
-    y_int = _interp_nan_1d(y_arr)
-    n = len(y_int)
-    P, secondary, period, _cal, svd_s, nc_svd = _select_period(y_int, n, freq)
-
-    n_complete = n // P
-    if n_complete < _MIN_COMPLETE:
-        if P > 1:
-            P = 1
-            secondary = []
-            n_complete = n
-            svd_s = np.zeros(1)  # invalidate stale SVD from discarded P
-        if n_complete < _MIN_COMPLETE:
-            y, y_shift, _, _ = _rank1_shift(y_int, 1)
-            return _degenerate_p1_fallback(y, horizon, n_samples, n, y_shift, rng)
-
-    # 3a. Dynamic Ridge DoF guard.  The Level Ridge LOOCV is stable when
-    #     max leverage ``h_ii ≤ 0.5``, which requires ``n_train ≥ 2p``
-    #     where ``p`` is the number of Ridge features (intercept + trend +
-    #     lag-1 + optional cross-period lag).  When the period-folded
-    #     matrix has fewer complete periods, the LOOCV residuals are
-    #     dominated by leverage and the predictive intervals blow up.
-    #     We compute the feature count from the already-known secondary
-    #     period list and fall back to P=1 if the bound is not met.
-    if P > 1:
-        _, max_cp_est = _compute_cross_periods(secondary, P, period, n_complete)
-        start_est = max(1, max_cp_est) if max_cp_est >= 2 else 1
-        nf_est = 2 + 1 + (1 if max_cp_est >= 2 else 0) + n_exog
-        if n_complete - start_est < 2 * nf_est:
-            P = 1
-            secondary = []
-            n_complete = n
-            svd_s = np.zeros(1)  # invalidate stale SVD from discarded P
-
-    # 3b. Location shift for the final P: the one under which the folded
-    #     matrix is closest to rank one, i.e. where ``Level x Shape`` holds
-    #     best.  A truly multiplicative series keeps a shift near zero; an
-    #     additive seasonal pattern prefers a large shift (the additive
-    #     limit).  Its SVD replaces the one from period selection, which was
-    #     computed on the unshifted, standardised window.
-    y, y_shift, s_new, nc_new = _rank1_shift(y_int, P)
-    if s_new is not None:
-        svd_s, nc_svd = s_new, nc_new
-
-    # 4. Cap to MAX_COMPLETE periods (memory / runtime guard)
-    if n_complete > _MAX_COMPLETE:
-        y = y[-(_MAX_COMPLETE * P) :]
-        if X_hist_arr is not None:
-            X_hist_arr = X_hist_arr[-(_MAX_COMPLETE * P) :]
-        n = len(y)
-        n_complete = n // P
-
-    # 5. Reshape into the (P, n_complete) period-folded matrix
-    usable = n_complete * P
-    y_trim = y[-usable:]
-    mat = y_trim.reshape(n_complete, P).T
-    L = mat.sum(axis=0)
-
-    # 5a. Gavish-Donoho 2014 optimal Frobenius shrinkage of the rank-1
-    #     singular value, reusing the singular values that the shift
-    #     selection already computed (no further decomposition).  L is
-    #     collinear with σ₁v₁, so the scalar shrinkage factor applies
-    #     directly.
-    #     L_raw is kept for phase-noise residuals (Finding 3: using the
-    #     shrunk L would bias the residual matrix positive).
-    L_raw = L.copy()
-    L = L * _optshrink_factor(svd_s, P, nc_svd if nc_svd > 0 else n_complete)
-
-    # 6. Estimate the frozen Shape (window K from the variogram) — also returns m = ⌈h/P⌉
-    S_forecast, S_hist, m = _estimate_shape(mat, n_complete, P, secondary, L, horizon)
-
-    # 7. Aggregate exog to the Level timescale (period mean) — uses m from above
-    X_L_raw: NDArray[np.floating] | None = None
-    X_future_L_raw: NDArray[np.floating] | None = None
-    if X_hist_arr is not None and X_future_arr is not None:
-        X_L_raw, X_future_L_raw = _aggregate_exog_to_level(
-            X_hist_arr, X_future_arr, n_complete, P, n_exog, m, horizon, usable
-        )
-
-    # 8. Cross-period lags + Shape₂ deseasonalization of L
-    cross_periods, max_cp = _compute_cross_periods(secondary, P, period, n_complete)
-    L_work, S2, cp_main = _apply_shape2_deseason(L, cross_periods, n_complete)
-
-    # 9. Box-Cox transform + innovation centering on the deseasonalized Level
-    lam = _bc_lambda(L_work)
-    L_bc = _bc(L_work, lam)
-    last_L = L_bc[-1]
-    L_innov = L_bc - last_L
-
-    # 10. Ridge feature setup: intercept, trend, lag-1, optional cross-period lag
-    start = max(1, max_cp) if max_cp >= 2 else 1
-    if n_complete - start < _MIN_COMPLETE and max_cp >= 2:
-        max_cp = 0
-        start = 1
-    n_train = n_complete - start
-    t = np.arange(n_complete, dtype=float)
-    base = np.column_stack([np.ones(n_complete), t / n_complete])
-    nb = base.shape[1]
-
-    # 11. Standardize exog (training-window stats) and build the design matrix
-    X_L_std: NDArray[np.floating] | None = None
-    X_future_L_std: NDArray[np.floating] | None = None
-    if X_L_raw is not None and X_future_L_raw is not None:
-        X_L_std, X_future_L_std = _standardize_exog(X_L_raw, X_future_L_raw, start)
-    X_full, y_target, is_diff, nf, nf_total = _build_level_design(
-        L_innov, X_L_std, n_complete, max_cp, n_train, nb, base, n_exog, start
-    )
-
-    # 12. Single Ridge fit (LOOCV soft-average + LWCP normalization)
-    theta, loo_resid, _, Vt_r, s_r, d_avg_r = _ridge_sa(X_full, y_target)
-    beta = _recover_beta(theta, is_diff, nb)
-
-    # 13. Damped-trend extrapolation coefficients
-    damped_trend = _compute_damped_trend(L_bc, m, n_complete)
-
-    # 14. Per-horizon LWCP leverages
-    h_test = _compute_lwcp_leverages(
-        beta,
-        L_innov,
-        damped_trend,
-        X_future_L_std,
-        Vt_r,
-        s_r,
-        d_avg_r,
-        n_complete,
-        m,
-        nb,
-        nf,
-        nf_total,
-        max_cp,
-        n_train,
-    )
-
-    # 15. Stochastic Level paths (recursive innovations bootstrapped from the
-    #     LOOCV residuals; Student-t when the residual pool is too small)
-    L_paths, nu = _sample_level_paths(
-        beta,
-        loo_resid,
-        h_test,
-        L_innov,
-        damped_trend,
-        X_future_L_std,
-        n_complete,
-        m,
-        nb,
-        nf,
-        max_cp,
-        n_samples,
-        n_train,
-        rng,
-    )
-
-    # 16. Inverse Box-Cox + re-seasonalize via Shape₂
-    L_hat_all = _bc_inv(L_paths[:, n_complete : n_complete + m] + last_L, lam)
-    if S2 is not None:
-        forecast_pos = (n_complete + np.arange(m)) % cp_main
-        L_hat_all = L_hat_all * S2[forecast_pos][np.newaxis, :]
-
-    # 17. Phase-noise sampling (scenario-coherent column sampling).
-    #     Uses L_raw (pre-shrinkage) so the residual matrix E = mat − L·S
-    #     is unbiased; the shrunk L is for the Level Ridge only.
-    phase_noise, step_idx, phase_idx = _phase_noise_sample(
-        mat, S_hist, L_raw, n_complete, P, horizon, m, n_samples, rng
-    )
-
-    # 17a. Horizon-adaptive phase-noise deflation.  The Level paths
-    #      already widen with horizon via ``sqrt(1 + h_test)``.  Phase
-    #      noise drawn at full historical magnitude compounds with this,
-    #      over-dispersing the tails.  Dividing by ``sqrt(1 + h_test)``
-    #      removes the double-counted variance so the total predictive
-    #      spread grows at the rate set by the LWCP leverages alone.
-    phase_deflate = 1.0 / np.sqrt(1.0 + h_test[step_idx])
-    phase_noise = phase_noise * phase_deflate[np.newaxis, :]
-
-    # 18. Multiplicative assembly + support clip + integer snap
-    return _assemble_and_calibrate(
-        L_hat_all,
-        S_forecast,
-        phase_noise,
-        step_idx,
-        phase_idx,
-        y_arr,
-        y_shift,
-        P,
+    return forecast_many(
+        [y_raw],
         horizon,
-        nu,
-    )
+        freq,
+        n_samples,
+        seeds=[seed],
+        X_hist=None if X_hist is None else [X_hist],
+        X_future=None if X_future is None else [X_future],
+    )[0]
 
 
 # ── Class API ───────────────────────────────────────────────────────────

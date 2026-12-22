@@ -45,6 +45,19 @@ class TestForecastValidation:
         with pytest.raises(TypeError, match="n_samples must be an integer"):
             forecast(np.ones(50), horizon=7, freq="D", n_samples=1.5)  # type: ignore[arg-type]
 
+    @pytest.mark.parametrize("bad", [np.inf, -np.inf])
+    def test_infinite_value_raises(self, bad):
+        y = np.ones(50)
+        y[7] = bad
+        with pytest.raises(ValueError, match="y must not contain infinite values"):
+            forecast(y, horizon=7, freq="D")
+
+    def test_infinite_exog_raises(self):
+        x = np.ones(57)
+        x[3] = np.inf
+        with pytest.raises(ValueError, match="must not contain infinite values"):
+            forecast(np.arange(50.0), horizon=7, freq="D", X_hist=x[:50], X_future=x[50:])
+
 
 class TestFLAIRValidation:
     """Validation errors from FLAIR class."""

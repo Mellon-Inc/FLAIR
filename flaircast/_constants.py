@@ -64,6 +64,7 @@ _ALPHA_LOG_MAX = 4  # log10 of maximum Ridge alpha
 _SHIFT_GRID = (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0)
 # Shift (in std units) when there is no folded matrix to choose by.
 _SHIFT_P1 = 0.1
-# Below this residual-to-energy ratio the Gram-matrix shortcut in
-# ``_rank1_shift`` loses precision, so the shift is scored by SVD instead.
+# Below this residual-to-energy ratio the Gram matrix has lost the rank-one
+# residual to rounding, so ``_select_period`` and ``_rank1_shift`` take it
+# from the SVD instead.
 _GRAM_MIN_REL = 1e-6

@@ -11,28 +11,30 @@ around the mean) and ``k = 1`` parameter, while ``P ≥ 2`` has
 ``RSS = Σᵢ₌₂ σᵢ²`` (rank-1 residual) and ``k = P + n_c − 1``.
 This unified BIC lets the MDL criterion reject periodicity when the
 rank-1 fit improvement does not justify the extra Shape parameters.
-
-Returns the chosen `P`, the list of plausible secondary periods, the
-canonical primary period for the frequency string, and the raw calendar
-candidate list (for use by `_compute_cross_periods`).
 """
 
 from __future__ import annotations
 
 import numpy as np
-from numpy.typing import NDArray
-from scipy.linalg import svdvals
 
-from ._constants import _EPS_LOG, _MAX_COMPLETE, _MIN_COMPLETE
-from ._frequency import _get_period, _get_periods
+from ._constants import _EPS_LOG, _GRAM_MIN_REL, _MAX_COMPLETE, _MIN_COMPLETE
+from ._stack import Float, Index, _rank1_residual
 
 
-def _select_period(
-    y: NDArray[np.floating],
-    n: int,
-    freq: str,
-) -> tuple[int, list[int], int, list[int], NDArray[np.floating], int]:
-    """MDL period selection via BIC on the SVD spectrum.
+def _period_candidates(n: int, period: int, cal: list[int]) -> list[int]:
+    """Periods a series of length ``n`` can be folded by.
+
+    The calendar periods with at least ``_MIN_COMPLETE`` complete cycles;
+    without any, the canonical period of the frequency if it has that many.
+    """
+    candidates = [p for p in cal if p >= 2 and n // p >= _MIN_COMPLETE]
+    if not candidates and period >= 2 and n // period >= _MIN_COMPLETE:
+        candidates = [period]
+    return candidates
+
+
+def _select_period(Y: Float, candidates: list[int]) -> Index:
+    """MDL period selection via BIC on the SVD spectrum, for series of equal length.
 
     For each candidate period ``P ≥ 2`` the series is reshaped into a
     ``(P × n_c)`` matrix and the rank-1 residual energy is computed.
@@ -44,19 +46,15 @@ def _select_period(
     BIC per observation for ``P = 1``:
         ``log(Var(y_sel)) + log(T) / T``
 
-    Returns ``(P, secondary, period, cal, svd_s, nc_svd)``.
+    ``Y`` holds one series per row.  Returns the period of each row.
     """
-    period = _get_period(freq)
-    cal = _get_periods(freq)
-    candidates = [p for p in cal if p >= 2 and n // p >= _MIN_COMPLETE] if cal else []
+    B, n = Y.shape
+    best_P = np.ones(B, dtype=np.intp)
     if not candidates:
-        if max(period, 1) >= 2 and n // max(period, 1) >= _MIN_COMPLETE:
-            candidates = [max(period, 1)]
-        else:
-            return 1, [], period, cal, np.zeros(1), 0
+        return best_P
 
     T_max = min(n, _MAX_COMPLETE * min(candidates))
-    y_sel = y[-T_max:]
+    Ysel = Y[:, -T_max:]
     # Candidates are scored on different sample sizes ``T = n_c · P``, so
     # their BIC is compared per observation (``BIC / T``, the description
     # length per sample), so a candidate is not scored on how many rows it
@@ -66,31 +64,33 @@ def _select_period(
     # standardised so that the ``_EPS_LOG`` floor on ``RSS / T`` is unit-free.
     # A constant series has a std of rounding noise, not 0; dividing by it
     # would blow that noise up to unit variance and let it look periodic.
-    sd = float(np.std(y_sel))
-    if sd > 1e-12 * float(np.max(np.abs(y_sel))):
-        y_sel = y_sel / sd
+    sd = np.std(Ysel, axis=1)
+    scaled = sd > 1e-12 * np.max(np.abs(Ysel), axis=1)
+    Ysel = Ysel / (sd if scaled.all() else np.where(scaled, sd, 1.0))[:, None]
 
     # P=1 null: mean + noise, 1 parameter.
-    rss_null = float(np.var(y_sel) * T_max)
-    bic_null = np.log(max(rss_null / T_max, _EPS_LOG)) + np.log(T_max) / T_max
-
-    best_P, best_bic = 1, bic_null
-    best_svd_s = np.zeros(1)
-    nc_svd = 0
-    for p_cand in candidates:
-        nc = T_max // p_cand
+    rss_null = np.var(Ysel, axis=1) * T_max
+    best_bic = np.log(np.maximum(rss_null / T_max, _EPS_LOG)) + np.log(T_max) / T_max
+    for p in candidates:
+        nc = T_max // p
         if nc < _MIN_COMPLETE:
             continue
-        mat_c = y_sel[-(nc * p_cand) :].reshape(nc, p_cand).T
-        s = svdvals(mat_c)
-        rss1 = float(np.sum(s[1:] ** 2))
-        T = nc * p_cand
-        bic = np.log(max(rss1 / T, _EPS_LOG)) + (p_cand + nc - 1) * np.log(T) / T
-        if bic < best_bic:
-            best_P, best_bic = p_cand, bic
-            best_svd_s = s
-            nc_svd = nc
-    P = best_P
-
-    secondary = [p for p in cal if p != P and p > P] if cal else []
-    return P, secondary, period, cal, best_svd_s, nc_svd
+        # The rank-1 residual is ``‖A‖_F² − σ₁²``; both terms follow from the
+        # Gram matrix of the folded ``A`` on its smaller side.
+        A = Ysel[:, -(nc * p) :].reshape(B, nc, p)
+        At = A.transpose(0, 2, 1)
+        gram = np.matmul(At, A) if nc >= p else np.matmul(A, At)
+        rss1 = _rank1_residual(gram)
+        # The Gram matrix squares the data, so a residual below about
+        # ``sqrt(eps)`` of the total energy is rounding noise there (e.g. a
+        # large offset with a small seasonal signal).  Take it from the SVD.
+        low = np.flatnonzero(rss1 < _GRAM_MIN_REL * np.trace(gram, axis1=1, axis2=2))
+        if len(low):
+            s = np.linalg.svd(At[low], compute_uv=False)
+            rss1[low] = np.sum(s[:, 1:] ** 2, axis=1)
+        T = nc * p
+        bic = np.log(np.maximum(rss1 / T, _EPS_LOG)) + (p + nc - 1) * np.log(T) / T
+        better = bic < best_bic
+        best_P[better] = p
+        best_bic = np.where(better, bic, best_bic)
+    return best_P
