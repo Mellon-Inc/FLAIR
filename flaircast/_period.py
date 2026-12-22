@@ -60,7 +60,8 @@ def _spectral_period(Y: Float, calendar: list[int]) -> tuple[Index, int]:
     only above ``σ² (log n + log M)``.
 
     A period that divides, or is a multiple of, a calendar candidate is the
-    same cycle and is dropped.  Returns the periods and ``M``.
+    same cycle and is dropped, and so is a peak within one frequency bin of
+    it, which the periodogram cannot tell apart.  Returns the periods and ``M``.
     """
     B, n = Y.shape
     found = np.zeros(B, dtype=np.intp)
@@ -84,7 +85,8 @@ def _spectral_period(Y: Float, calendar: list[int]) -> tuple[Index, int]:
     top = np.argmax(np.where(peak, inner, -1.0), axis=1)
     p = np.where(peak[np.arange(B), top], periods[top], 0)
     for c in calendar:
-        p[(p > 0) & ((p % c == 0) | (c % np.maximum(p, 1) == 0))] = 0
+        same = (p % c == 0) | (c % np.maximum(p, 1) == 0) | (np.abs(top + 1 - n / c) < 1)
+        p[same] = 0
     return p, M
 
 
@@ -153,13 +155,14 @@ def _select_period(Y: Float, candidates: list[int]) -> Index:
     """
     B, n = Y.shape
     best_P = np.ones(B, dtype=np.intp)
-    found, M = _spectral_period(Y, candidates)
+    # Keyed to the calendar, so the search never changes how it is scored.
+    # The search sees the same window as the scores.
+    T_max = min(n, _MAX_COMPLETE * min(candidates)) if candidates else n
+    Ysel = Y[:, -T_max:]
+    found, M = _spectral_period(Ysel, candidates)
     if not candidates and not found.any():
         return best_P
 
-    # Keyed to the calendar, so the search never changes how it is scored.
-    T_max = min(n, _MAX_COMPLETE * min(candidates)) if candidates else n
-    Ysel = Y[:, -T_max:]
     # Candidates are scored on different sample sizes ``T = n_c · P``, so
     # their BIC is compared per observation (``BIC / T``, the description
     # length per sample), so a candidate is not scored on how many rows it

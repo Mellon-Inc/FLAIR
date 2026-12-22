@@ -817,8 +817,9 @@ def forecast_many(
             kx = n_exog[sub]
             for P, k in sorted(set(zip(prep.P.tolist(), kx.tolist()))):
                 rows = np.flatnonzero((prep.P == P) & (kx == k))
-                # A period found in the spectrum keeps only the calendar
-                # periods it divides, so cross-period lags stay whole cycles.
+                # A period found next to calendar candidates keeps only the
+                # calendar periods it divides, so cross-period lags stay
+                # whole cycles.
                 secondary = tuple(
                     p for p in cal if p > P and candidates and (P in candidates or p % P == 0)
                 )

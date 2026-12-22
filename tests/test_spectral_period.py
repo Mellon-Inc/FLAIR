@@ -31,6 +31,20 @@ def test_harmonics_and_multiples_of_the_calendar_are_dropped(P):
     assert _spectral_period(_cycle(P, 2400)[None], [24])[0][0] == 0
 
 
+def test_neighbour_of_a_calendar_period_is_dropped():
+    # 1000 / 144 is no whole number of cycles: the peak bin reads 1000 / 7 = 143.
+    t = np.arange(1000)
+    e = np.random.default_rng(0).standard_normal((30, 1000))
+    Y = 100 + 20 * np.sin(2 * np.pi * t / 144) + 8 * e
+    assert not _spectral_period(Y, [6, 144])[0].any()
+
+
+def test_search_uses_the_scored_window():
+    old = 100 + 30 * np.sin(2 * np.pi * np.arange(20000) / 17)
+    y = np.concatenate([old, _cycle(13, 12000)])[None]
+    assert _select_period(y, [24, 168])[0] == 13
+
+
 def test_noise_and_random_walks_nominate_almost_nothing():
     e = np.random.default_rng(1).standard_normal((400, 1000))
     for Y in (e, np.cumsum(e, axis=1)):
