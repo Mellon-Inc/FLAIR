@@ -28,11 +28,11 @@ Module map (paper section ↔ file):
 
 - `_constants`  — numerical fudge factors and feature-flag toggles
 - `_frequency`  — calendar tables and frequency-string resolution
+- `_stack`      — arithmetic on stacks of series (the pipeline's only form)
 - `_period`     — MDL period selection (BIC on the SVD spectrum)
 - `_shape`      — Shape₁ (frozen K-period average) and Shape₂ (BIC-gated)
 - `_level`      — Box-Cox, Ridge with LOOCV soft-average + LWCP, damped trend
-- `_forecast`   — `forecast()` orchestrator and `FLAIR` class wrapper
-- `_batch`      — `forecast_many()`: the pipeline of `forecast()` on stacks of series
+- `_forecast`   — the pipeline: `forecast_many()`, `forecast()` and the `FLAIR` class
 
 Example:
     >>> from flaircast import forecast
@@ -50,13 +50,12 @@ __version__ = "0.6.1"
 __all__ = ["FLAIR", "FREQ_TO_PERIOD", "FREQ_TO_PERIODS", "forecast", "forecast_many"]
 
 # Public API.
-from ._batch import forecast_many
-from ._forecast import FLAIR, forecast
+from ._forecast import FLAIR, forecast, forecast_many
 from ._frequency import FREQ_TO_PERIOD, FREQ_TO_PERIODS
 
-# Private helpers re-exported at the package root for backward
-# compatibility with existing tests and external callers that imported
-# them from `flaircast` directly before the file split.  The redundant
+# Private helpers re-exported at the package root for tests and external
+# callers that import them from `flaircast` directly.  All but the
+# frequency helpers take stacks of series (see `_stack`).  The redundant
 # `as <name>` aliases are PEP 484 explicit re-exports — they tell ruff
 # (and mypy) that these imports are intentional and not dead code.
 from ._frequency import _get_period as _get_period
