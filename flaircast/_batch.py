@@ -835,9 +835,9 @@ def forecast_many(
                 # Support bounds come from the observed values only.
                 rec = Y[:, n - lookback :]
                 with np.errstate(invalid="ignore"):
-                    y_hi = np.fmax.reduce(rec, axis=1)
-                    y_lo = np.fmin.reduce(rec, axis=1)
-                    y_min_obs = np.fmin.reduce(Y, axis=1)
+                    y_hi = np.fmax.reduce(rec, axis=1)  # type: ignore[call-overload]
+                    y_lo = np.fmin.reduce(rec, axis=1)  # type: ignore[call-overload]
+                    y_min_obs = np.fmin.reduce(Y, axis=1)  # type: ignore[call-overload]
                 is_int = np.all((np.round(Y) == Y) | nan, axis=1)
                 usable &= ~np.isnan(y_hi)
                 Y = Y.copy()
