@@ -100,21 +100,9 @@ pip install .
 
 ## Supported Frequencies
 
-| Freq string | Period | Meaning | Calendar candidates |
-|:-----------:|:------:|---------|:--------------:|
-| `S` | 60 | Second | 60 |
-| `T` / `min` | 60 | Minute | 60 |
-| `5T` | 12 | 5-minute | 12, 288 |
-| `10T` | 6 | 10-minute | 6, 144 |
-| `15T` | 4 | 15-minute | 4, 96 |
-| `30T` / `30min` | 48 | 30-minute | 48, 336 |
-| `10S` | 6 | 10-second | 6, 360 |
-| `H` / `h` | 24 | Hourly | 24, 168 |
-| `D` | 7 | Daily | 7, 365 |
-| `W` | 52 | Weekly | 52 |
-| `M` / `ME` / `MS` | 12 | Monthly | 12 |
-| `Q` / `QE` / `QS` | 4 | Quarterly | 4 |
-| `A` / `Y` / `YE` | 1 | Annual | — |
+`freq` is a pandas-style string: a unit (`S`, `T` / `min`, `H` / `h`, `D`, `W`, `M`, `Q`, `A` / `Y`), with or without a count (`5T`, `2H`). The newer aliases (`ME`, `QS`, `YE`) and anchors (`W-SUN`) work too.
+
+The calendar candidates follow from one rule: of the minute, hour, day, week and year, take the two shortest cycles that span at least 4 observations. Hourly data gets 24 and 168 (a day and a week), 15-minute data 4 and 96 (an hour and a day), daily data 7 and 365, monthly data 12, and annual data none. Business days (`B`) and unknown strings get no calendar candidate.
 
 BIC on the SVD spectrum selects the period that best supports a rank-1 structure. Candidates are compared by BIC per observation, so the choice does not depend on the units of the series. A P=1 null model (mean + noise) competes with every periodic candidate under the same BIC, so FLAIR rejects periodicity when the rank-1 fit does not justify the extra Shape parameters.
 
@@ -251,7 +239,7 @@ Generate probabilistic forecasts for a univariate time series.
 |-----------|------|-------------|
 | `y` | array-like (n,) | Historical observations |
 | `horizon` | int | Number of steps to forecast |
-| `freq` | str | Frequency string (see [table](#supported-frequencies)) |
+| `freq` | str | Frequency string (see [Supported Frequencies](#supported-frequencies)) |
 | `n_samples` | int | Number of sample paths (default: 200) |
 | `seed` | int or None | Random seed for reproducibility (default: None) |
 | `X_hist` | array-like (n, k) or (n,) or None | Historical exogenous variables aligned with `y`. Must be provided together with `X_future`. |
@@ -319,13 +307,6 @@ FLAIR accepts an arbitrary number of per-step exogenous columns. The columns are
 - **Limitation**: exog is coupled to the Level (per-period) factor only. Intra-period variation in `X` (e.g. hourly temperature within a daily period) is collapsed by the period mean and is not captured.
 
 End-to-end walkthrough on the UCI Bike Sharing dataset: [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Mellon-Inc/FLAIR/blob/main/examples/exogenous_variables.ipynb)
-
-### Constants
-
-| Name | Description |
-|------|-------------|
-| `FREQ_TO_PERIOD` | Maps frequency strings to primary periods |
-| `FREQ_TO_PERIODS` | Maps frequency strings to calendar candidate periods. One more candidate per series comes from the data |
 
 ## Design Principles
 

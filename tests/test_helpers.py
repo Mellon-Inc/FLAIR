@@ -8,8 +8,6 @@ import pytest
 from scipy.optimize import minimize_scalar
 
 from flaircast import (
-    FREQ_TO_PERIOD,
-    FREQ_TO_PERIODS,
     _bc,
     _bc_inv,
     _bc_lambda,
@@ -49,13 +47,13 @@ class TestResolveFreq:
 
 
 class TestGetPeriod:
-    @pytest.mark.parametrize("freq,expected", list(FREQ_TO_PERIOD.items()))
-    def test_all_known_frequencies(self, freq, expected):
-        assert _get_period(freq) == expected
+    def test_is_the_shortest_calendar_period(self):
+        assert _get_period("15T") == 4
+        assert _get_period("30min") == 48
+        assert _get_period("W-SUN") == 52
 
-    def test_suffix_matching(self):
-        # '2H' should match 'H' suffix -> 24
-        assert _get_period("2H") == 24
+    def test_none_is_1(self):
+        assert _get_period("A") == 1
 
     def test_unknown_returns_1(self):
         assert _get_period("UNKNOWN") == 1
@@ -69,15 +67,51 @@ class TestGetPeriod:
 
 
 class TestGetPeriods:
-    @pytest.mark.parametrize("freq,expected", list(FREQ_TO_PERIODS.items()))
-    def test_all_known_frequencies(self, freq, expected):
-        result = _get_periods(freq)
-        assert result == expected
-        # Must return a copy, not a reference to the dict value
-        assert result is not FREQ_TO_PERIODS.get(freq)
+    @pytest.mark.parametrize(
+        "freq,expected",
+        [
+            # The candidate lists of 0.8.0, which the rule reproduces.
+            ("10S", [6, 360]),
+            ("5T", [12, 288]),
+            ("10T", [6, 144]),
+            ("15T", [4, 96]),
+            ("30T", [48, 336]),
+            ("H", [24, 168]),
+            ("D", [7, 365]),
+            ("W", [52]),
+            ("M", [12]),
+            ("Q", [4]),
+            ("A", []),
+            ("Y", []),
+        ],
+    )
+    def test_rule_reproduces_the_old_table(self, freq, expected):
+        assert _get_periods(freq) == expected
 
-    def test_unknown_returns_empty(self):
-        assert _get_periods("UNKNOWN") == []
+    @pytest.mark.parametrize(
+        "freq,expected",
+        [
+            ("S", [60, 3600]),
+            ("T", [60, 1440]),
+            ("20T", [72, 504]),
+            ("2H", [12, 84]),
+            ("4H", [6, 42]),
+            ("6H", [4, 28]),
+            ("12H", [14, 730]),
+            ("2W", [26]),
+            ("3M", [4]),
+        ],
+    )
+    def test_multiples_count_their_own_steps(self, freq, expected):
+        assert _get_periods(freq) == expected
+
+    @pytest.mark.parametrize("freq", ["BME", "CBMS", "BM"])
+    def test_business_month_ends_are_months(self, freq):
+        assert _get_periods(freq) == [12]
+
+    @pytest.mark.parametrize("freq", ["UNKNOWN", "B", "", "0H", "1H30T"])
+    def test_unknown_returns_empty(self, freq):
+        assert _get_periods(freq) == []
 
     def test_case_insensitive(self):
         assert _get_periods("h") == [24, 168]

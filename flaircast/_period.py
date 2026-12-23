@@ -1,7 +1,7 @@
 """MDL period selection.
 
 `_select_period` chooses the primary period `P` for a series by
-evaluating each candidate from the calendar table (`FREQ_TO_PERIODS`)
+evaluating each candidate from the calendar (`_frequency._get_periods`)
 and picking the one whose period-folded matrix has the smallest residual
 energy outside the leading singular triple, penalized by BIC.
 
@@ -12,7 +12,7 @@ around the mean) and ``k = 1`` parameter, while ``P ≥ 2`` has
 This unified BIC lets the MDL criterion reject periodicity when the
 rank-1 fit improvement does not justify the extra Shape parameters.
 
-The calendar table only knows the cycles a clock or a calendar imposes.
+The calendar only knows the cycles a clock or a calendar imposes.
 `_spectral_period` therefore nominates one more period per series, the
 strongest peak of the periodogram, for cycles such as those of a machine.
 A calendar period is given by the frequency, but this one was searched for

@@ -56,11 +56,10 @@ Example:
 from __future__ import annotations
 
 __version__ = "0.8.0"
-__all__ = ["FLAIR", "FREQ_TO_PERIOD", "FREQ_TO_PERIODS", "forecast", "forecast_many"]
+__all__ = ["FLAIR", "forecast", "forecast_many"]
 
 # Public API.
 from ._forecast import FLAIR, forecast, forecast_many
-from ._frequency import FREQ_TO_PERIOD, FREQ_TO_PERIODS
 
 # Private helpers re-exported at the package root for tests and external
 # callers that import them from `flaircast` directly.  All but the
