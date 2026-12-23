@@ -25,7 +25,8 @@ def _new_level():
     """Level equation without a trend, bounded lags, and Shape₂ shrunk by its noise.
 
     Exogenous variables enter by their change from the cycle before and their
-    previous value.  Series of three points are not covered.
+    previous value.  Not covered: series of three points, and the guard that
+    counts two features per exogenous variable.
     """
     design, ridge, lags = pipeline._build_level_design, pipeline._ridge_sa, {}
     scale = pipeline._standardize_exog

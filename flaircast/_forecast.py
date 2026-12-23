@@ -28,7 +28,7 @@ The pipeline is written once, for a stack of series (see `_stack`);
 
 Series with fewer than ``_MIN_COMPLETE`` complete cycles of every period
 are forecast with ``P = 1`` (the Level Ridge on the raw series), and
-series with at most ``_MIN_COMPLETE`` points by ``_sample_short``.
+series with fewer than ``_MIN_COMPLETE`` points by ``_sample_short``.
 """
 
 from __future__ import annotations
@@ -701,11 +701,10 @@ def _sample_short(
     seeds: list[int | None],
     rs: np.random.RandomState,
 ) -> Float:
-    """Forecast of series with at most ``_MIN_COMPLETE`` points.
+    """Forecast of series with fewer than ``_MIN_COMPLETE`` points.
 
-    Two changes are too few to fit an intercept and a lag.  The forecast is
-    the last value, with Gaussian noise of the spread of the differences
-    (1 for a single point).
+    There is nothing to fit: the last value, with Gaussian noise of the
+    spread of the differences (1 for a single point).
     """
     B, n = Y.shape
     if np.isnan(Y).any():
@@ -800,7 +799,7 @@ def forecast_many(
     Group = tuple[int, tuple[int, ...], int, int]
     groups: dict[Group, list[tuple[NDArray[Any], ...]]] = defaultdict(list)
     for n, members in by_len.items():
-        if n <= _MIN_COMPLETE:
+        if n < _MIN_COMPLETE:
             Y = np.stack([arrs[i] for i in members])
             short = _sample_short(Y, horizon, n_samples, [seed_list[i] for i in members], rs)
             for b, i in enumerate(members):
