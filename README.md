@@ -18,7 +18,8 @@ Zero hyperparameters. One Ridge. CPU only.
 > [arXiv:2605.07222](https://arxiv.org/abs/2605.07222) · [PDF](https://arxiv.org/pdf/2605.07222) · If you use FLAIR in your research, please [cite the paper](#citation).
 
 - **[Chronos Benchmark II](https://github.com/amazon-science/chronos-forecasting)** (27 zero-shot datasets): Agg. Rel. MASE **0.844**, Rel. WQL **0.707** with no pretraining. Level with Chronos-Bolt-Tiny on MASE (0.845); ahead of AutoTheta (0.859), AutoARIMA (0.869) and AutoETS (0.943)
-- **Ahead of PatchTST on [GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval)** (97 configs, 23 datasets): relMASE **0.830** (PatchTST 0.849), relCRPS **0.583** (PatchTST 0.587)
+- **Ahead of PatchTST on [GIFT-Eval](https://huggingface.co/spaces/Salesforce/GIFT-Eval)** (97 configs, 23 datasets): relMASE **0.829** (PatchTST 0.849), relCRPS **0.583** (PatchTST 0.587)
+- **Finds cycles the calendar does not know**, such as a 23-hour cycle in hourly data or an 11-month cycle in monthly data. On the 13 of 414 M4 Hourly series where it finds P=23, the median MASE falls from 1.54 to **0.12** ([example](#periods-outside-the-calendar))
 - **Pure NumPy/SciPy**. No deep learning, no foundation models, no GPU.
 
 ## Table of Contents
@@ -27,6 +28,7 @@ Zero hyperparameters. One Ridge. CPU only.
 - [Quick Start](#quick-start)
 - [Installation](#installation)
 - [Supported Frequencies](#supported-frequencies)
+- [Periods Outside the Calendar](#periods-outside-the-calendar)
 - [How It Works](#how-it-works)
 - [Benchmark Results](#benchmark-results)
 - [API Reference](#api-reference)
@@ -37,7 +39,7 @@ Zero hyperparameters. One Ridge. CPU only.
 
 ## Pipeline
 
-FLAIR reshapes a time series by its primary period, then separates *what happens* (level) from *how it happens* (shape):
+FLAIR picks the primary period of a time series, from the calendar or from the data itself, folds the series by it, and separates *what happens* (level) from *how it happens* (shape):
 
 ```
 y(phase, period) = Level(period) × Shape(phase)
@@ -98,7 +100,7 @@ pip install .
 
 ## Supported Frequencies
 
-| Freq string | Period | Meaning | MDL candidates |
+| Freq string | Period | Meaning | Calendar candidates |
 |:-----------:|:------:|---------|:--------------:|
 | `S` | 60 | Second | 60 |
 | `T` / `min` | 60 | Minute | 60 |
@@ -116,16 +118,39 @@ pip install .
 
 BIC on the SVD spectrum selects the period that best supports a rank-1 structure. Candidates are compared by BIC per observation, so the choice does not depend on the units of the series. A P=1 null model (mean + noise) competes with every periodic candidate under the same BIC, so FLAIR rejects periodicity when the rank-1 fit does not justify the extra Shape parameters.
 
-Cycles outside the table, such as a 23-hour cycle in hourly data or the cycle of a machine, are searched for in the data. The strongest peak of the periodogram adds one more candidate per series. Because it was found by searching, it also pays for the number of frequencies searched, and it is used only if its Shape alone is worth that cost. The period is rounded to a whole number of steps, and a cycle whose strongest peak is a harmonic can be missed.
+## Periods Outside the Calendar
+
+`freq` gives the cycles a clock or a calendar imposes. Other cycles, such as the cycle of a machine or a 23-hour cycle in hourly data, are searched for in each series. There is nothing to set: call `forecast` as usual.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Mellon-Inc/FLAIR/main/assets/fig_period.png" alt="An M4 Hourly series folded by 24 and by 23 hours, and its forecasts" width="100%">
+</p>
+
+The series above is from M4 Hourly. Folded by 24 hours its pattern drifts from one row to the next; folded by 23 hours it lines up. With calendar periods only (flaircast 0.7.0) FLAIR finds no period in it; now it finds P=23.
+
+1. **Nominate**: the strongest peak of the periodogram, relative to the AR(1) spectrum fitted to the series, adds one candidate. Its position between the frequency bins is computed from the peak and its two neighbours, so a long cycle is read correctly too. The peak has to exceed the level that noise reaches over all the frequencies searched. A period that divides a calendar candidate, is a multiple of one, or is too close to one to be told apart is treated as the calendar cycle and dropped
+2. **Charge for the search**: the candidate competes with the calendar periods and P=1 under the same BIC, plus `2 log(M) / T` for having been picked among M frequencies
+3. **Ask the Shape to pay**: a short period can score well only because its Level follows the series closely. So the repeating pattern alone, on the detrended series, has to be worth its cost
+
+There is no threshold to tune. When a calendar period or P=1 is selected, the forecast is the same as without the search.
+
+Most benchmark series follow the calendar, so the search rarely changes a forecast. On GIFT-Eval it changes the period in 215 of 371,330 windows, and relMASE goes from 0.8298 to 0.8295. The gain is on the series that do have such a cycle:
+
+| Dataset | Period found | Series | Median MASE, 0.7.0 → 0.8.0 |
+|---------|:------------:|:------:|:--------------------------:|
+| M4 Hourly | 23 hours | 13 of 414 | 1.54 → **0.12** |
+| M4 Monthly | 11 months | 32 of 48,000 | 2.37 → **0.36** |
+
+The M4 Monthly row leaves out 13 more series where P=11 is found but the history is too short to use it, so the forecast does not change. Over all 215 windows, the forecast gets better in 65, worse in 56 and stays the same in 94; the median error change is −81% where it gets better and +21% where it gets worse.
 
 ## How It Works
 
-1. **MDL Period Selection**: BIC per observation on the SVD spectrum selects the primary period P from the calendar candidates and the strongest periodogram peak. A P=1 null model (mean + noise) tests whether periodicity exists at all
+1. **MDL Period Selection**: BIC per observation on the SVD spectrum selects the primary period P. The candidates are the calendar periods of the frequency, one period found in the data, and a P=1 null model (mean + noise) that tests whether periodicity exists at all. The period found in the data is the strongest peak of the periodogram relative to a fitted AR(1) spectrum. It pays an extra `2 log(M) / T` for the search over M frequencies, and its Shape alone must be worth its cost ([details](#periods-outside-the-calendar))
 2. **Location shift**: the series is shifted by `max(c × std − min, 0)`, with `c` chosen from a fixed grid (0.01 to 10) as the value that brings the period-folded matrix closest to rank one. A multiplicative series keeps a shift near zero; an additive seasonal pattern gets a large one. The shift scales with the data, so it does not depend on units
 3. **Reshape** the series into a (P × n_complete) matrix. Dynamic DoF guard (n_train >= 2p) ensures the Ridge fit is stable
 4. **Shape** = frozen average of within-period proportions over the last K periods. K is read from the variogram of the proportions, `D_h = mean ‖p_c − p_{c−h}‖²`: it is the smallest minimiser of `B(K) = (1/K) Σ_{k≤K} D_k − (1/K²) Σ_{d<K} (K−d) D_d`, the expected error of a K-period average against the next period. A stable Shape gets a long window, a drifting Shape a short one (K ≤ 50; K = 2 with fewer than 3 periods)
 5. **Level** = period totals, denoised by Gavish-Donoho 2014 optimal Frobenius shrinkage (reuses the singular values from the shift selection, no extra matrix decomposition)
-6. **Shape₂** = secondary periodic pattern in Level, estimated as `w × raw + (1−w) × prior`, where `w = nc₂/(nc₂+cp)`. The prior is selected by BIC: first harmonic (2 params) when justified, flat (0 params) otherwise. Level is deseasonalized by dividing by Shape₂
+6. **Shape₂** = secondary periodic pattern in Level (a calendar period that is a multiple of P, such as 168 for P=24), estimated as `w × raw + (1−w) × prior`, where `w = nc₂/(nc₂+cp)`. The prior is selected by BIC: first harmonic (2 params) when justified, flat (0 params) otherwise. Level is deseasonalized by dividing by Shape₂
 7. **Ridge** on deseasonalized Level: Box-Cox → prior-centered reparameterization (random-walk prior) → intercept + trend + lags → LOOCV soft-average
 8. **Stochastic Level paths**: bootstrap of LOOCV residuals, scaled by LWCP leverages per horizon step
 9. **Phase noise**: scenario-coherent column sampling from the rank-1 residual matrix. Residuals are centred per phase, so the noise carries spread only and does not move the frozen Shape, and they are deflated with the horizon. Combined with Level paths: `sample = Level_path × Shape × (1 + phase_noise)`
@@ -171,7 +196,7 @@ Chronos and Seasonal Naive results are the files published in [amazon-science/ch
 | Model | Type | relMASE | relCRPS | Params | GPU |
 |-------|------|:-------:|:-------:|:------:|:---:|
 | Chronos-Bolt-Base | Foundation | 0.808 | 0.574 | 205M | Yes |
-| **FLAIR** | **Statistical** | **0.830** | **0.583** | **0 HP** | **No** |
+| **FLAIR** | **Statistical** | **0.829** | **0.583** | **0 HP** | **No** |
 | PatchTST | Deep Learning | 0.849 | 0.587 | ~1M | Yes |
 | Chronos-Large | Foundation | 0.870 | 0.647 | 710M | Yes |
 | Moirai-Large | Foundation | 0.875 | 0.599 | 311M | Yes |
@@ -267,7 +292,7 @@ out = forecast_many([y1, y2, y3], horizon=24, freq='H', seeds=[0, 1, 2])
 out[0].shape   # (200, 24)
 ```
 
-Use it whenever you have many series. On the 190,674 series of the 27 Chronos zero-shot datasets (one thread, 200 sample paths), `forecast_many` takes 82 s; calling `forecast` once per series took 842 s before the pipeline was batched. The gain is largest for many short series (16× on M4 Yearly) and small for a few long ones (1.4× on ERCOT). A single series is not faster this way.
+Use it whenever you have many series. On the 190,674 series of the 27 Chronos zero-shot datasets (one thread, 200 sample paths), `forecast_many` takes 78 s and calling `forecast` once per series takes 678 s. The gain is largest for many short series (17× on M4 Yearly) and small for a few long ones (1.4× on ERCOT). A single series is not faster this way.
 
 ### `FLAIR(freq, n_samples=200, seed=None)`
 
@@ -300,7 +325,7 @@ End-to-end walkthrough on the UCI Bike Sharing dataset: [![Open In Colab](https:
 | Name | Description |
 |------|-------------|
 | `FREQ_TO_PERIOD` | Maps frequency strings to primary periods |
-| `FREQ_TO_PERIODS` | Maps frequency strings to MDL candidate periods |
+| `FREQ_TO_PERIODS` | Maps frequency strings to calendar candidate periods. One more candidate per series comes from the data |
 
 ## Design Principles
 
@@ -321,7 +346,12 @@ FLAIR applies the **Minimum Description Length** principle at every scale:
 - **Non-periodic series**: the Level × Shape decomposition provides no compression benefit when there is no periodicity (e.g., exchange rates). Use a dedicated non-periodic model instead
 - **Intermittent demand**: series with >30% zeros are poorly served by the multiplicative structure. Croston-type methods are better suited
 - **Coarse exogenous resolution**: `X_hist` / `X_future` are aggregated to the per-period (Level) timescale via period mean. Intra-period variation in covariates (e.g. hourly weather within a daily period) is dropped by design
-- **Short series**: fewer than 3 complete periods forces P=1 degeneration (plain Ridge on raw series)
+- **Short series**: with fewer than 7 complete periods (two more for each exogenous column) the series is not folded, and the Ridge runs on the raw series (P=1). The leverage of so few periods would make the intervals unreliable
+- **Period search**: one period per series is searched for, in whole steps, so a cycle of 23.5 steps is not represented exactly. It can also miss a cycle in these cases:
+  - Cycles that repeat fewer than 7 times in the history. They can be found, but the forecast does not use them (see Short series)
+  - Cycles close to a calendar period. In the M4 Hourly series above, telling 23 hours from 24 took 12 days of data
+  - Multiples of a calendar period, such as 14 days in daily data, which are not searched for
+  - Patterns whose strongest peak is a harmonic
 
 ## Citation
 

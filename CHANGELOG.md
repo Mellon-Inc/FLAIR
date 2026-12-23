@@ -1,8 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-23)
 
-- **Periods outside the calendar table**: the strongest peak of the periodogram, taken relative to a fitted AR(1) spectrum, is now a candidate period for each series. It pays `2 log(M) / T` in the BIC for the search over `M` frequencies, and its Shape alone must be worth its cost on the detrended series. No tuning constant is added. When a calendar period or P = 1 is selected, forecasts are identical to 0.7.0. On GIFT-Eval (official evaluation) the period changes in 169 of 371,330 windows, and relMASE / relCRPS go from 0.8298 / 0.5829 to 0.8295 / 0.5829; almost all of the gain is on M4 Hourly, which contains series with a 23-hour cycle. The 27 Chronos datasets are unchanged at 0.844 / 0.707. (#26)
+Forecasts change only for series where a period outside the calendar table is found. For all others they are identical to 0.7.0 for the same input and seed.
+
+- **Periods outside the calendar table**: the strongest peak of the periodogram, taken relative to a fitted AR(1) spectrum, is now a candidate period for each series. Its position between the frequency bins is read in closed form from the peak and its two neighbours, so long cycles are found exactly too. The candidate pays `2 log(M) / T` in the BIC for the search over `M` frequencies, and its Shape alone must be worth its cost on the detrended series. No tuning constant is added. On GIFT-Eval (official evaluation) the period changes in 215 of 371,330 windows, and relMASE / relCRPS go from 0.8298 / 0.5829 to 0.8295 / 0.5829. The gain is on the series that have such a cycle: 23 hours in M4 Hourly (13 series, median MASE 1.54 → 0.12) and 11 months in M4 Monthly (32 series, 2.37 → 0.36). The 27 Chronos datasets are unchanged at 0.844 / 0.707. (#26, #27)
+- **Speed**: the search adds about 10% to `forecast_many` (78 s against 70 s for 0.7.0 on the 190,674 series of the 27 Chronos zero-shot datasets, one thread, same machine).
+- Docs: README and README_ja rewritten around the new period selection, with a section and a figure on periods outside the calendar and a list of the cycles the search can miss. The benchmark figures and tables are updated.
 
 ## 0.7.0 (2026-12-22)
 

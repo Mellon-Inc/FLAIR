@@ -59,22 +59,32 @@ def _spectral_period(Y: Float, calendar: list[int]) -> tuple[Index, int]:
     and ``log M`` for naming one of the ``M`` frequencies, so a peak counts
     only above ``σ² (log n + log M)``.
 
-    A period that divides, or is a multiple of, a calendar candidate is the
-    same cycle and is dropped, and so is a peak within one frequency bin of
-    it, which the periodogram cannot tell apart.  Returns the periods and ``M``.
+    The bins are whole numbers of cycles per window, and ``n / k`` is seldom
+    the period of a long cycle.  The position of a sinusoid between the bins
+    follows from the complex ordinates at the peak and its two neighbours
+    (Jacobsen & Kootsookos, 2007); the period is ``n`` over that position,
+    rounded to a whole number of steps.
+
+    A period that divides, or is a multiple of, a calendar candidate is
+    treated as the same cycle and dropped, and so is a peak within half a bin
+    of it.  For a steady cycle the position has a standard error of about
+    ``0.5 / sqrt(log n + log M)`` bins at the threshold (0.14 for n = 1000), so
+    a peak of the calendar cycle itself almost always stays inside that.
+    Returns the periods and ``M``.
     """
     B, n = Y.shape
-    found = np.zeros(B, dtype=np.intp)
+    p = np.zeros(B, dtype=np.intp)
     M = (n - 1) // 2 - 1 if n % 2 else n // 2 - 1
     if n < 2 * _MIN_COMPLETE:
-        return found, M
+        return p, M
     X = _detrend(Y)
     energy = np.sum(X * X, axis=1)
     # A constant or exactly linear series leaves only rounding noise.
     live = energy > n * (1e-12 * np.max(np.abs(Y), axis=1)) ** 2
     r = np.sum(X[:, 1:] * X[:, :-1], axis=1) / np.where(live, energy, 1.0)
     freqs = np.fft.rfftfreq(n)
-    power = np.abs(np.fft.rfft(X, axis=1)) ** 2
+    F = np.fft.rfft(X, axis=1)
+    power = np.abs(F) ** 2
     power *= 1.0 - 2.0 * r[:, None] * np.cos(2.0 * np.pi * freqs) + (r * r)[:, None]
 
     inner = power[:, 1:-1]
@@ -83,10 +93,19 @@ def _spectral_period(Y: Float, calendar: list[int]) -> tuple[Index, int]:
     peak = (inner > power[:, :-2]) & (inner >= power[:, 2:]) & (inner > level[:, None])
     peak &= live[:, None] & (periods >= 2) & (n // periods >= _MIN_COMPLETE)
     top = np.argmax(np.where(peak, inner, -1.0), axis=1)
-    p = np.where(peak[np.arange(B), top], periods[top], 0)
+
+    rows = np.flatnonzero(peak[np.arange(B), top])
+    k = top[rows] + 1  # bin 0 is not in ``inner``
+    left, mid, right = F[rows, k - 1], F[rows, k], F[rows, k + 1]
+    shift = np.real((left - right) / (2.0 * mid - left - right))
+    cycles = k + np.clip(shift, -1.0, 1.0)
+    # A cycle that fits the window exactly ``_MIN_COMPLETE`` times can read as
+    # slightly longer, so the period is capped, not dropped.
+    found = np.minimum(np.rint(n / cycles).astype(np.intp), n // _MIN_COMPLETE)
+    keep = np.ones(len(rows), dtype=bool)
     for c in calendar:
-        same = (p % c == 0) | (c % np.maximum(p, 1) == 0) | (np.abs(top + 1 - n / c) < 1)
-        p[same] = 0
+        keep &= (found % c != 0) & (c % found != 0) & (np.abs(cycles - n / c) >= 0.5)
+    p[rows[keep]] = found[keep]
     return p, M
 
 

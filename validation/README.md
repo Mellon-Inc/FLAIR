@@ -38,7 +38,7 @@ uv run --with pandas python validation/validate_noise_robustness.py
 
 ## Results
 
-Rolling-origin MASE comparison (vanilla FLAIR vs FLAIR + exog), measured with flaircast 0.7.0:
+Rolling-origin MASE comparison (vanilla FLAIR vs FLAIR + exog), measured with flaircast 0.8.0:
 
 | Dataset | n_origins | vanilla MASE | +exog MASE | Δ% | wins |
 |---|---|---|---|---|---|

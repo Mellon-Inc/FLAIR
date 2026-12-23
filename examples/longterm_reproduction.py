@@ -38,7 +38,7 @@ Protocol:
       flaircast 0.7.0, every window on ETTh1, ETTh2 and Exchange gives the same
       four-horizon averages to three decimals as the default 200.
 
-Expected results (flaircast v0.7.0, default options), average MSE over the
+Expected results (flaircast v0.8.0, default options), average MSE over the
 four horizons:
     ETTh1 0.466   ETTh2 0.394   ETTm1 0.438   ETTm2 0.306
     Weather 0.239   ECL 0.198   Traffic 0.449   Exchange 0.500

@@ -20,8 +20,8 @@ Output:
         using the Seasonal Naive baseline fetched from the gift-eval
         repo (results/Seasonal_Naive/all_results.csv).
 
-Expected results (flaircast v0.7.0, N_SAMPLES=200):
-    relMASE = 0.8298, relCRPS = 0.5829
+Expected results (flaircast v0.8.0, N_SAMPLES=200):
+    relMASE = 0.8295, relCRPS = 0.5829
 """
 
 import argparse

@@ -10,14 +10,19 @@ Shape is the frozen average of within-period proportions over the
 last K complete periods, with K read from the variogram of those
 proportions (no learning, no context conditioning).
 
+The period is chosen by MDL among the calendar periods of the frequency
+and one period found in the data (the strongest periodogram peak, which
+also pays for the search).
+
 Secondary periodicity in Level is handled by Shape₂ deseasonalization:
 the proportional decomposition is applied recursively, with the raw
 Shape₂ estimate shrunk toward a BIC-selected prior (first harmonic
 or flat) via empirical Bayes — the same MDL principle used for
 primary period selection.
 
-When data has fewer than 3 complete periods, FLAIR degenerates to
-P=1 (Ridge on raw series) — no separate fallback model needed.
+When data has too few complete periods for a stable Ridge (fewer than 7,
+or two more per exogenous column), FLAIR degenerates to P=1 (Ridge on raw
+series) — no separate fallback model needed.
 
 Prediction intervals combine two sources.  Level paths are a bootstrap
 of the Ridge LOOCV residuals, widened per horizon step by the LWCP
@@ -29,9 +34,10 @@ One Ridge. Zero hyperparameters. No neural network. One code path.
 Module map (paper section ↔ file):
 
 - `_constants`  — numerical fudge factors and feature-flag toggles
-- `_frequency`  — calendar tables and frequency-string resolution
+- `_frequency`  — calendar periods and frequency-string resolution
 - `_stack`      — arithmetic on stacks of series (the pipeline's only form)
-- `_period`     — MDL period selection (BIC on the SVD spectrum)
+- `_period`     — MDL period selection (BIC on the SVD spectrum) among the
+                  calendar periods, the strongest periodogram peak and P = 1
 - `_shape`      — Shape₁ (frozen K-period average) and Shape₂ (BIC-gated)
 - `_level`      — Box-Cox, Ridge with LOOCV soft-average + LWCP, damped trend
 - `_forecast`   — the pipeline: `forecast_many()`, `forecast()` and the `FLAIR` class
@@ -51,7 +57,7 @@ Example:
 
 from __future__ import annotations
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 __all__ = ["FLAIR", "FREQ_TO_PERIOD", "FREQ_TO_PERIODS", "forecast", "forecast_many"]
 
 # Public API.
