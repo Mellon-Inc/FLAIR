@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Forecasts differ from 0.8.0 for the same input and seed: the Level equation and Shape₂ changed.
+
+- **Level equation without a trend**: the Ridge now fits `ΔL_t = a − δ L_{t−1} + γ (L_{t−s} − L_{t−1})`, with `s` the cross-period lag. The regressor in time and its damping factor are gone, and `δ, γ ≥ 0`, `δ/2 + γ ≤ 1` keep the recursion from exploding: the weights of the two lags sum to at most one in absolute value.
+- **Shape₂ from measured noise**: the secondary season is the average deviation of its past cycles, shrunk to flat by the noise those cycles show. This replaces the first-harmonic prior, its BIC gate and the fixed weight `nc₂ / (nc₂ + cp)`.
+- **Exogenous variables in error-correction form**: each column now enters the Level equation by its change from the period before and its previous value, `θ Δx_t + φ x_{t−1}`. In 0.8.0 it entered by its value alone, next to the regressor in time. On simulated series the error with an informative variable is lower than in 0.8.0 whether the Level wanders or returns to its mean. On Bike Sharing daily the change in MASE is −9.9% over 12 origins (−8.9% in 0.8.0), but 0.0% over 117 origins (−5.1% in 0.8.0). The Ridge guard counts two features per column.
+- Series of three points use the same Level equation and bounds as longer ones.
+- On GIFT-Eval (97 configs, official evaluation code) relMASE / relCRPS go from 0.8295 / 0.5829 to 0.8131 / 0.5753. MASE is lower in 64 configurations and higher in 33 (95% interval of the ratio 0.968 to 0.993), CRPS in 58 and 39 (0.967 to 1.003). On the 27 Chronos zero-shot datasets relMASE / relWQL go from 0.8441 / 0.7069 to 0.8432 / 0.7025. The largest losses in CRPS are on daily and weekly electricity (about +20%), where a few large customers are forecast too low.
+- The benchmark tables in the README are those of 0.8.0.
+
 ## 0.8.0 (2026-12-23)
 
 Forecasts change only for series where a period outside the calendar table is found. For all others they are identical to 0.7.0 for the same input and seed.
