@@ -19,7 +19,7 @@ the average deviation of the past secondary seasons, shrunk to flat by
 the noise that those seasons show around their average.
 
 When data has too few complete periods for a stable Ridge (fewer than 7,
-or two more per exogenous column), FLAIR degenerates to P=1 (Ridge on raw
+or four more per exogenous column), FLAIR degenerates to P=1 (Ridge on raw
 series) — no separate fallback model needed.
 
 Prediction intervals combine two sources.  Level paths are a bootstrap

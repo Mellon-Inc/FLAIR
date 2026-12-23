@@ -1,9 +1,10 @@
 """Tests for exogenous variable support in FLAIR.
 
-Design philosophy: scaled changes of the exog columns are appended directly to
-the Level Ridge feature matrix.  No BIC gate, no model selection — the
-LOOCV soft-averaged Ridge inside `_ridge_sa` already shrinks columns
-that don't help LOO error, so noise exog is naturally damped.
+Design philosophy: changes and previous values of the standardized exog
+columns are appended directly to the Level Ridge feature matrix.  No BIC
+gate, no model selection — the LOOCV soft-averaged Ridge inside `_ridge_sa`
+already shrinks columns that don't help LOO error, so noise exog is
+naturally damped.
 
 Tests therefore verify:
 - Validation and shape handling

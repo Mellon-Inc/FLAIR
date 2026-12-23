@@ -416,10 +416,10 @@ class TestLevelEquation:
         assert (season >= 0).all()
         assert (np.abs(lag1) + season <= 1 + 1e-12).all()
 
-    def test_three_points_are_bounded_too(self):
-        tail = np.array([[100.0, 101.0, 150.0], [100.0, 90.0, 10.0], [5.0, 5.0, 5.0]])
-        fit = _fit(1, (), 1, tail, tail.std(axis=1), tail.min(axis=1), 40)
-        assert (np.abs(fit.beta[:, 1]) <= 1 + 1e-12).all()
+    def test_three_points_repeat_the_last_value(self):
+        y = np.array([100.0, 101.0, 150.0])
+        median = np.median(forecast_many([y], 40, "Y", 400, seeds=0)[0], axis=0)
+        assert np.abs(median - 150).max() < 15
 
     def test_alternating_level_is_followed(self):
         # High and low cycles in turn: the forecast alternates around the

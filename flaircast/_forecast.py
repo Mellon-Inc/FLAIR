@@ -28,7 +28,7 @@ The pipeline is written once, for a stack of series (see `_stack`);
 
 Series with fewer than ``_MIN_COMPLETE`` complete cycles of every period
 are forecast with ``P = 1`` (the Level Ridge on the raw series), and
-series with fewer than ``_MIN_COMPLETE`` points by ``_sample_short``.
+series with at most ``_MIN_COMPLETE`` points by ``_sample_short``.
 """
 
 from __future__ import annotations
@@ -434,7 +434,7 @@ def _fit(
     L_innov = L_bc - last_L[:, None]
 
     # Level equation: with ``s`` the cross-period lag,
-    #     ``ΔL_t = a − δ L_{t−1} + γ (L_{t−s} − L_{t−1})``  (+ ``θ Δx_t``).
+    #     ``ΔL_t = a − δ L_{t−1} + γ (L_{t−s} − L_{t−1})``  (+ ``θ Δx_t + φ x_{t−1}``).
     # The Ridge shrinks ``δ`` and ``γ`` to zero, i.e. to a random walk.  There
     # is no regressor in time: a slope read off the history is one more
     # estimate to extrapolate, and it costs accuracy at long horizons.
@@ -444,7 +444,7 @@ def _fit(
         start = 1
     n_train = nc - start
     nf = 2 + (1 if max_cp >= 2 else 0)
-    kx = 0 if X_hist is None else X_hist.shape[2]
+    kx = 0 if X_hist is None else 2 * X_hist.shape[2]
     X = np.empty((B, n_train, nf + kx))
     X[:, :, 0] = 1.0
     is_diff = _DIFF_TARGET
@@ -460,19 +460,23 @@ def _fit(
     X_fut = None
     if X_hist is not None and X_future is not None:
         # Exogenous variables live on the Level's time grid: the mean of each
-        # cycle (intra-cycle variation is dropped by design), in units of its
-        # standard deviation over the training cycles.  Like the Level, they
-        # enter as changes from the cycle before, so the effect of a variable
-        # lasts as long as the variable stays where it is.
-        X_lev = X_hist.reshape(B, nc, P, kx).mean(axis=2)
-        X_fut = np.empty((B, m, kx))
+        # cycle (intra-cycle variation is dropped by design), z-scored with
+        # the statistics of the training cycles.  Each enters by its change
+        # from the cycle before and by its previous value: the error-correction
+        # form of a regression of the Level on the variables.  The change alone
+        # is enough for a Level that wanders (``δ = 0``); the previous value
+        # keeps the effect in place where the Level returns to its mean.
+        X_lev = X_hist.reshape(B, nc, P, kx // 2).mean(axis=2)
+        X_fut = np.empty((B, m, kx // 2))
         for j in range(m):
             X_fut[:, j] = X_future[:, j * P : min((j + 1) * P, horizon)].mean(axis=1)
+        mu = X_lev[:, start:].mean(axis=1)
         sd = X_lev[:, start:].std(axis=1)
         sd = np.where(sd < _EPS, 1.0, sd)
-        dx = np.diff(np.concatenate([X_lev, X_fut], axis=1), axis=1) / sd[:, None]
-        X[:, :, nf:] = dx[:, start - 1 : nc - 1]
-        X_fut = dx[:, nc - 1 :]
+        Z = (np.concatenate([X_lev, X_fut], axis=1) - mu[:, None]) / sd[:, None]
+        Z = np.concatenate([np.diff(Z, axis=1), Z[:, :-1]], axis=2)
+        X[:, :, nf:] = Z[:, start - 1 : nc - 1]
+        X_fut = Z[:, nc - 1 :]
 
     # Single Ridge fit (LOOCV soft-average + LWCP normalization).
     p = nf + kx
@@ -697,10 +701,11 @@ def _sample_short(
     seeds: list[int | None],
     rs: np.random.RandomState,
 ) -> Float:
-    """Forecast of series with fewer than ``_MIN_COMPLETE`` points.
+    """Forecast of series with at most ``_MIN_COMPLETE`` points.
 
-    There is nothing to fit: the last value, with Gaussian noise of the
-    spread of the differences (1 for a single point).
+    Two changes are too few to fit an intercept and a lag.  The forecast is
+    the last value, with Gaussian noise of the spread of the differences
+    (1 for a single point).
     """
     B, n = Y.shape
     if np.isnan(Y).any():
@@ -795,7 +800,7 @@ def forecast_many(
     Group = tuple[int, tuple[int, ...], int, int]
     groups: dict[Group, list[tuple[NDArray[Any], ...]]] = defaultdict(list)
     for n, members in by_len.items():
-        if n < _MIN_COMPLETE:
+        if n <= _MIN_COMPLETE:
             Y = np.stack([arrs[i] for i in members])
             short = _sample_short(Y, horizon, n_samples, [seed_list[i] for i in members], rs)
             for b, i in enumerate(members):
@@ -819,14 +824,15 @@ def forecast_many(
                     # Ridge DoF guard.  The Level Ridge LOOCV is stable when
                     # the max leverage ``h_ii ≤ 0.5``, which requires
                     # ``n_train ≥ 2p`` for ``p`` Ridge features (intercept +
-                    # lag-1 + optional cross-period lag + exog); two more
+                    # lag-1 + optional cross-period lag + two per exogenous
+                    # variable); two more
                     # cycles are asked for as a margin.  With fewer complete
                     # cycles the LOOCV residuals are dominated by leverage and
                     # the predictive intervals blow up, so the series is
                     # forecast without a period.
                     _, max_cp = _compute_cross_periods(list(secondary), P, period, n_complete)
                     start = max_cp if max_cp >= 2 else 1
-                    if n_complete - start < 2 * (3 + (1 if max_cp >= 2 else 0) + k):
+                    if n_complete - start < 2 * (3 + (1 if max_cp >= 2 else 0) + 2 * k):
                         P, secondary, n_complete = 1, (), n
                 # Cap the cycles (memory / runtime guard).
                 nc = min(n_complete, _MAX_COMPLETE)
@@ -882,10 +888,10 @@ def forecast(
         Random seed for reproducibility. If None, uses OS entropy.
     X_hist : array-like, shape (n, k) or (n,), optional
         Historical exogenous variables aligned with y_raw.  Aggregated to
-        the Level (per-period) timescale via period mean, scaled by the
-        training standard deviation, and entered in the Level Ridge as
-        changes from the period before.  Must be provided together with
-        X_future.
+        the Level (per-period) timescale via period mean and z-scored
+        using training statistics.  Enters the Level Ridge by its change
+        from the period before and its previous value.  Must be provided
+        together with X_future.
     X_future : array-like, shape (horizon, k) or (horizon,), optional
         Future exogenous variables for the forecast horizon.  Same
         treatment as X_hist.  Must be provided together with X_hist.
@@ -906,8 +912,9 @@ def forecast(
 
     Notes
     -----
-    The scaled changes of the exog columns are appended directly to the
-    Level Ridge feature matrix.  No separate gating step is used: FLAIR's existing
+    The changes and previous values of the exog columns are appended
+    directly to the Level Ridge feature matrix, the error-correction form
+    of a regression on them.  No separate gating step is used: FLAIR's existing
     LOOCV soft-averaged Ridge already shrinks columns whose contribution
     to LOO error is negligible, so noise exog is naturally damped toward
     zero by the regularization that already runs in `_ridge_sa`.  This

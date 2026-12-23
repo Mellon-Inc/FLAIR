@@ -42,9 +42,11 @@ Rolling-origin MASE comparison (vanilla FLAIR vs FLAIR + exog), Bike Sharing mea
 
 | Dataset | n_origins | vanilla MASE | +exog MASE | Δ% | wins |
 |---|---|---|---|---|---|
-| Bike Sharing daily | 12 | 1.125 | **0.950** | **−15.5%** | 10/12 |
+| Bike Sharing daily | 12 | 1.125 | **1.013** | **−9.9%** | 8/12 |
+| Bike Sharing daily, every third day | 117 | 1.043 | 1.044 | 0.0% | 51/117 |
 | Jena Climate (90-day train) | 24 | 1.022 | **0.831** | **−18.66%** | 20/24 |
 | Jena Climate (noise exog control) | 24 | 1.022 | 1.026 | +0.39% | — |
 
 The noise control confirms graceful degradation: passing pure-noise
-exogenous variables changes MASE by about 1% or less on average.
+exogenous variables changed MASE by +0.39% here with 0.8.0. With the version after 0.8.0 it is
++1.8% on Bike Sharing (three noise columns, 117 origins).

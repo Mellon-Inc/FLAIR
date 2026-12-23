@@ -311,11 +311,11 @@ for series, X_h, X_f in dataset:
 
 ### Exogenous variables
 
-FLAIR accepts an arbitrary number of per-step exogenous columns. The columns are aggregated to the per-period (Level) timescale via period mean, scaled by their standard deviation in the training window, and appended to the Level Ridge as changes from the period before, `θ Δx_t`, like the Level itself. **No new hyperparameters, no model selection** — the existing LOOCV soft-averaged Ridge inside `_ridge_sa` handles regularization, so noise covariates are naturally damped without any explicit gating step. "One Ridge" is preserved.
+FLAIR accepts an arbitrary number of per-step exogenous columns. The columns are aggregated to the per-period (Level) timescale via period mean, z-scored using training-window statistics, and appended to the Level Ridge by their change from the period before and their previous value, `θ Δx_t + φ x_{t−1}`: the error-correction form of a regression of the Level on them. **No new hyperparameters, no model selection** — the existing LOOCV soft-averaged Ridge inside `_ridge_sa` handles regularization, so noise covariates are naturally damped without any explicit gating step. "One Ridge" is preserved.
 
 - **Recommended setup**: at least a few dozen complete periods of training data (e.g. 60–90 days for daily exog, 60+ days for hourly exog) for stable coefficient estimates.
-- **Validated improvements**: see `validation/` for rolling-origin benchmarks. UCI Bike Sharing daily: MASE −15.5% (10/12 origins win), and −5.2% over 117 origins. Jena Climate hourly: MASE −18.7% (20/24 origins win), measured with 0.8.0.
-- **Graceful degradation**: passing pure-noise exog changes MASE by about 1% on average (+1.1% with three noise columns on Bike Sharing, 117 origins).
+- **Validated improvements**: see `validation/` for rolling-origin benchmarks. UCI Bike Sharing daily: MASE −9.9% over 12 origins (8 win), but no change over 117 origins. Jena Climate hourly: MASE −18.7% (20/24 origins win), measured with 0.8.0.
+- **Graceful degradation**: passing pure-noise exog raises MASE by 1 to 3% on average (+1.8% with three noise columns and +3.1% with seven on Bike Sharing, 117 origins).
 - **Limitation**: exog is coupled to the Level (per-period) factor only. Intra-period variation in `X` (e.g. hourly temperature within a daily period) is collapsed by the period mean and is not captured.
 
 End-to-end walkthrough on the UCI Bike Sharing dataset: [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Mellon-Inc/FLAIR/blob/main/examples/exogenous_variables.ipynb)

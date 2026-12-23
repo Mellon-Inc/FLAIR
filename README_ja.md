@@ -311,11 +311,11 @@ for series, X_h, X_f in dataset:
 
 ### 外生変数
 
-FLAIR は、ステップごとの外生変数を何列でも受け取れます。各列を周期ごとの平均で Level の時間スケールにまとめ、訓練窓の標準偏差で割り、Level と同じく 1 周期前からの変化 `θ Δx_t` として Level の Ridge に加えます。**新しいハイパーパラメータも、モデル選択もありません**。正則化は `_ridge_sa` の中の LOOCV ソフト平均 Ridge が担うので、明示的に選別する手順がなくても、ノイズにすぎない外生変数の影響は小さく抑えられます。"One Ridge" はそのままです。
+FLAIR は、ステップごとの外生変数を何列でも受け取れます。各列を周期ごとの平均で Level の時間スケールにまとめ、訓練窓の統計量で z-score に変換してから、1 周期前からの変化と 1 周期前の値の 2 つ、`θ Δx_t + φ x_{t−1}` として Level の Ridge に加えます。Level を外生変数に回帰する式を、誤差修正の形で書いたものです。**新しいハイパーパラメータも、モデル選択もありません**。正則化は `_ridge_sa` の中の LOOCV ソフト平均 Ridge が担うので、明示的に選別する手順がなくても、ノイズにすぎない外生変数の影響は小さく抑えられます。"One Ridge" はそのままです。
 
 - **推奨する設定**: 係数を安定して推定できるよう、訓練データには少なくとも数十周期分を用意します（例: 日次の外生変数なら 60〜90 日、毎時の外生変数なら 60 日以上）
-- **検証した改善**: rolling-origin のベンチマークを `validation/` に置いています。UCI Bike Sharing（日次）で MASE −15.5%（12 origin 中 10 で改善）、117 origin に増やすと −5.2%。Jena Climate（毎時）で MASE −18.7%（24 origin 中 20 で改善、0.8.0 での値）
-- **ノイズを渡したときの劣化**: 純粋なノイズを外生変数として渡しても、MASE の変化は平均で 1% 程度です（Bike Sharing の 117 origin にノイズを 3 列渡して +1.1%）
+- **検証した改善**: rolling-origin のベンチマークを `validation/` に置いています。UCI Bike Sharing（日次）は 12 origin で MASE −9.9%（8 で改善）、117 origin に増やすと変化なし。Jena Climate（毎時）で MASE −18.7%（24 origin 中 20 で改善、0.8.0 での値）
+- **ノイズを渡したときの劣化**: 純粋なノイズを外生変数として渡しても、MASE の悪化は平均で 1〜3% です（Bike Sharing の 117 origin で、ノイズ 3 列なら +1.8%、7 列なら +3.1%）
 - **制約**: 外生変数は Level（周期単位）の因子にだけ結び付きます。周期内での `X` の変動（例: 1 日周期の中での時間ごとの気温）は周期平均でならされ、予測に反映されません
 
 UCI Bike Sharing データセットを使った一通りの手順: [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Mellon-Inc/FLAIR/blob/main/examples/exogenous_variables.ipynb)
