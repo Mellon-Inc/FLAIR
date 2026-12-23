@@ -3,7 +3,8 @@
 import numpy as np
 import pytest
 
-from flaircast import FLAIR, FREQ_TO_PERIOD, forecast
+from flaircast import FLAIR, forecast
+from flaircast._frequency import _get_period
 
 
 class TestForecastSmoke:
@@ -70,10 +71,13 @@ class TestForecastSmoke:
         assert result.shape == (1, horizon)
         assert np.all(np.isfinite(result))
 
-    @pytest.mark.parametrize("freq", list(FREQ_TO_PERIOD.keys()))
+    @pytest.mark.parametrize(
+        "freq",
+        ["10S", "S", "T", "5T", "10T", "15T", "30T", "2H", "H", "D", "W", "M", "Q", "A", "Y"],
+    )
     def test_all_frequencies_dont_crash(self, freq):
-        """Every frequency in FREQ_TO_PERIOD should work with sufficient data."""
-        period = FREQ_TO_PERIOD[freq]
+        """Every kind of frequency should work with sufficient data."""
+        period = _get_period(freq)
         n = max(period * 5, 20)  # At least 5 periods
         rng = np.random.RandomState(42)
         y = 100 + rng.normal(0, 10, n)

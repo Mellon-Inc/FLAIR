@@ -1,56 +1,42 @@
-"""Calendar tables and pandas-style frequency string resolution.
+"""Calendar periods of a pandas-style frequency string.
 
-`FREQ_TO_PERIOD` and `FREQ_TO_PERIODS` are part of the public API and
-get re-exported from the package root in `flaircast/__init__.py`.
+There is no table of periods.  A cycle of the clock or the calendar is a
+candidate if one turn of it spans at least four observations, and the two
+shortest such cycles are taken (`_get_periods`).
 
 `_resolve_freq`, `_get_period`, `_get_periods` are private helpers used
-by `_period._select_period` and the test suite.
+by `_forecast` and the test suite.
 """
 
 from __future__ import annotations
 
-# Primary period for each pandas-style frequency string.
-FREQ_TO_PERIOD = {
-    "S": 60,
-    "T": 60,
-    "5T": 12,
-    "10T": 6,
-    "15T": 4,
-    "30T": 48,
-    "10S": 6,
-    "H": 24,
-    "D": 7,
-    "W": 52,
-    "M": 12,
-    "Q": 4,
-    "A": 1,
-    "Y": 1,
-}
+import re
 
-# MDL candidate periods (primary + plausible secondary periodicities).
-# `_period._select_period` picks the best of these via BIC on the SVD
-# spectrum of the period-folded matrix.
-FREQ_TO_PERIODS = {
-    "10S": [6, 360],
-    "S": [60],
-    "5T": [12, 288],
-    "10T": [6, 144],
-    "15T": [4, 96],
-    "30T": [48, 336],
-    "H": [24, 168],
-    "D": [7, 365],
-    "W": [52],
-    "M": [12],
-    "Q": [4],
-    "A": [],
-    "Y": [],
+_DAY = 86400
+_YEAR = 365 * _DAY
+# Cycles of the clock and the calendar, in seconds: minute, hour, day, week, year.
+_CYCLES = (60, 3600, _DAY, 7 * _DAY, _YEAR)
+# Seconds between observations for one unit of each frequency letter.  Other
+# units, such as business days, are not evenly spaced and get no calendar period.
+_UNITS = {
+    "S": 1,
+    "T": 60,
+    "H": 3600,
+    "D": _DAY,
+    "W": 7 * _DAY,
+    "M": _YEAR // 12,
+    "Q": _YEAR // 4,
+    "A": _YEAR,
+    "Y": _YEAR,
 }
+# Fewest observations per turn for a cycle to have a shape worth folding by.
+_MIN_STEPS = 4
 
 
 def _resolve_freq(freq: str) -> str:
-    """Normalize a pandas-style frequency string for table lookup.
+    """Normalize a pandas-style frequency string to a count and a unit letter.
 
-    Handles three classes of aliases that would otherwise miss the table:
+    Handles three classes of aliases of the same frequency:
 
     1. Modern ``MIN`` suffix → legacy ``T`` (e.g. ``30min`` → ``30T``).
     2. pandas 2.2+ end-of-period (``ME``, ``QE``, ``YE``) and
@@ -81,27 +67,27 @@ def _resolve_freq(freq: str) -> str:
     return f
 
 
-def _get_period(freq: str) -> int:
-    """Look up the primary period for a frequency string.
-
-    Falls back to a longest-suffix match for compound frequencies (e.g.
-    `2H` → matches the `H` entry).  Returns `1` when nothing matches.
-    """
-    f = _resolve_freq(freq)
-    if f in FREQ_TO_PERIOD:
-        return FREQ_TO_PERIOD[f]
-    for k in sorted(FREQ_TO_PERIOD, key=len, reverse=True):
-        if f.endswith(k):
-            return FREQ_TO_PERIOD[k]
-    return 1
-
-
 def _get_periods(freq: str) -> list[int]:
-    """Look up the MDL candidate period list for a frequency string."""
-    f = _resolve_freq(freq)
-    if f in FREQ_TO_PERIODS:
-        return list(FREQ_TO_PERIODS[f])
-    for k in sorted(FREQ_TO_PERIODS, key=len, reverse=True):
-        if f.endswith(k):
-            return list(FREQ_TO_PERIODS[k])
-    return []
+    """Calendar periods of a frequency, in observations, shortest first.
+
+    The two shortest of the minute, hour, day, week and year that span at
+    least ``_MIN_STEPS`` observations: ``H`` gives ``[24, 168]``, ``2H``
+    ``[12, 84]``, ``M`` ``[12]`` and ``A`` nothing.  A cycle that is not a
+    whole number of observations is rounded (52 weeks in a year).  Returns
+    an empty list for a unit that is not in ``_UNITS``.
+    """
+    match = re.fullmatch(r"(\d*)([A-Z]+)", _resolve_freq(freq))
+    if match is None:
+        return []
+    count, unit = int(match[1] or 1), match[2]
+    if unit not in _UNITS and unit[-1] in "MQAY":
+        unit = unit[-1]  # business and custom month ends: BM, CBM, BQ, BA
+    step = count * _UNITS.get(unit, 0)
+    if step == 0:
+        return []
+    return [round(c / step) for c in _CYCLES if c >= _MIN_STEPS * step][:2]
+
+
+def _get_period(freq: str) -> int:
+    """The shortest calendar period of a frequency, ``1`` if there is none."""
+    return next(iter(_get_periods(freq)), 1)
