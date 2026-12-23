@@ -38,56 +38,43 @@ from ._stack import Float, Index, Mask, _dot
 
 
 def _compute_shape2(L: Float, cp: int) -> tuple[Float, Mask]:
-    """Shape₂ with MDL-gated empirical Bayes shrinkage.
+    """Shape₂: the season of the Level, trusted as far as its cycles agree.
 
-    Shape₂ = w × raw_proportions + (1−w) × prior
-    w = nc₂ / (nc₂ + cp)
+    The last ``nc₂ = n_c // cp`` seasons are averaged, each as the deviation
+    from its own mean Level.  With ``r̄`` the average and ``V`` the variance
+    of a single season around it (summed over the phases), the average
+    carries noise of size ``V / nc₂``, so it is shrunk to flat by
 
-    The prior is selected by BIC (MDL): first harmonic (2 params) vs
-    flat (0 params).  When the harmonic is not justified by data, the
-    flat prior `S₂ = 1` keeps deseasonalization negligible — same MDL
-    principle as BIC period selection.
+        ``w = max(0, 1 − (V / nc₂) / ‖r̄‖²)``,   ``S₂ = 1 + w · r̄``,
 
-    ``L`` is ``(series, cycle)`` with at least two secondary cycles
+    the positive-part James–Stein weight with the noise read off the
+    series.  Seasons that repeat are kept, seasons that do not are dropped,
+    and no form is assumed across the phases.
+
+    A Level that grows through a season would leave a sawtooth in ``r̄``
+    that the Level Ridge then counts twice, so the slope between the
+    neighbouring season means is taken out first.
+
+    ``L`` is ``(series, cycle)`` with at least two seasons
     (``n_c // cp ≥ 2``).  Returns ``(S2, flat)``: Shape₂ as
-    ``(series, cp)``, and the series whose Level is too small to take
-    proportions of, which get ``S₂ = 1``.
+    ``(series, cp)``, indexed by the position from the first cycle, and the
+    series whose Level is too small to take proportions of, which get
+    ``S₂ = 1``.
     """
     B, nc = L.shape
     nc2 = nc // cp
     rem = nc - nc2 * cp
-    # Mean Level per secondary phase; the first ``rem`` phases have one more cycle.
-    cls = np.ascontiguousarray(L[:, : nc2 * cp].reshape(B, nc2, cp).transpose(0, 2, 1))
-    raw = np.empty((B, cp))
-    raw[:, rem:] = cls[:, rem:].mean(axis=2)
-    if rem:
-        ext = np.concatenate([cls[:, :rem], L[:, nc2 * cp :, None]], axis=2)
-        raw[:, :rem] = ext.mean(axis=2)
-    raw_mean = raw.mean(axis=1)
-    flat = raw_mean < _EPS
-    raw = raw / np.where(flat, 1.0, raw_mean)[:, None]
-
-    # First harmonic fit
-    t = np.arange(cp, dtype=float)
-    cos_b = np.cos(2 * np.pi * t / cp)
-    sin_b = np.sin(2 * np.pi * t / cp)
-    c = raw - 1.0
-    a = 2.0 * np.mean(c * cos_b, axis=1)
-    b = 2.0 * np.mean(c * sin_b, axis=1)
-    harm = 1.0 + a[:, None] * cos_b + b[:, None] * sin_b
-
-    # MDL gate: BIC selects harmonic (2 params) vs flat (0 params)
-    rss_flat = np.sum(c**2, axis=1)
-    rss_harm = np.sum((raw - harm) ** 2, axis=1)
-    bic_flat = cp * np.log(np.maximum(rss_flat / cp, _EPS_LOG))
-    bic_harm = cp * np.log(np.maximum(rss_harm / cp, _EPS_LOG)) + 2 * np.log(cp)
-    prior = np.where((bic_harm < bic_flat)[:, None], harm, 1.0)
-
-    # Empirical Bayes weight
-    w = nc2 / (nc2 + cp)
-    S2 = w * raw + (1 - w) * prior
-    S2 = np.maximum(S2, _EPS_SHAPE)
-    S2 = S2 / S2.mean(axis=1)[:, None]
+    mean = L.mean(axis=1)
+    flat = mean < _EPS
+    seasons = L[:, rem:].reshape(B, nc2, cp) / np.where(flat, 1.0, mean)[:, None, None]
+    level = seasons.mean(axis=2)
+    slope = np.gradient(level, axis=1) / cp
+    r = seasons - level[:, :, None] - slope[:, :, None] * (np.arange(cp) - (cp - 1) / 2)
+    r_mean = r.mean(axis=1)
+    noise = np.sum((r - r_mean[:, None]) ** 2, axis=(1, 2)) / ((nc2 - 1) * nc2)
+    w = np.maximum(1.0 - noise / np.maximum(np.sum(r_mean**2, axis=1), _EPS_LOG), 0.0)
+    S2 = np.maximum(1.0 + w[:, None] * r_mean, _EPS_SHAPE)
+    S2 = np.roll(S2 / S2.mean(axis=1)[:, None], rem, axis=1)
     if flat.any():
         S2[flat] = 1.0
     return S2, flat

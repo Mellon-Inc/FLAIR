@@ -24,7 +24,6 @@ The pipeline is written once, for a stack of series (see `_stack`);
        ``_compute_shape2``            — Shape₂ deseasonalization of the Level
        ``_bc_lambda``, ``_bc``        — Box-Cox transform
        ``_ridge_sa``                  — Level Ridge (with the exogenous columns)
-       ``_estimate_phi``              — damped trend
     4. ``_sample``                    — Level paths, phase noise, L × S × (1+ε), clip
 
 Series with fewer than ``_MIN_COMPLETE`` complete cycles of every period
@@ -56,7 +55,7 @@ from ._constants import (
     _SHIFT_P1,
 )
 from ._frequency import _get_period, _get_periods
-from ._level import _bc, _bc_inv, _bc_lambda, _estimate_phi, _optshrink_factor, _ridge_sa
+from ._level import _bc, _bc_inv, _bc_lambda, _optshrink_factor, _ridge_sa
 from ._period import _period_candidates, _select_period
 from ._shape import _compute_cross_periods, _compute_shape2, _estimate_shape
 from ._stack import _BLOCK_ELEMS, Float, Index, Mask, _blocks, _mv, _rank1_residual
@@ -368,8 +367,7 @@ class _Fit(NamedTuple):
     S2f: Float | None  # Shape₂ of the forecast cycles, (series, m)
     lam: Float  # Box-Cox lambda
     last_L: Float  # last Box-Cox Level; the Ridge works on the Level minus it
-    beta: Float  # Ridge coefficients: intercept, trend, lag 1, [cross-period lag], [exog]
-    damped: Float  # damped-trend regressor of the forecast cycles, (series, m)
+    beta: Float  # Level equation: intercept, lag 1, [cross-period lag], [exog]
     drift: Float | None  # exogenous contribution to the forecast cycles, (series, m)
     h_test: Float  # LWCP leverages of the forecast cycles, (series, m)
     L_hist: Float  # last Levels the recursion starts from
@@ -435,33 +433,32 @@ def _fit(
     last_L = L_bc[:, -1]
     L_innov = L_bc - last_L[:, None]
 
-    # Ridge features: intercept, trend, lag-1, optional cross-period lag,
-    # then the exogenous columns.
+    # Level equation: with ``s`` the cross-period lag,
+    #     ``ΔL_t = a − δ L_{t−1} + γ (L_{t−s} − L_{t−1})``  (+ exogenous columns).
+    # The Ridge shrinks ``δ`` and ``γ`` to zero, i.e. to a random walk.  There
+    # is no regressor in time: a slope read off the history is one more
+    # estimate to extrapolate, and it costs accuracy at long horizons.
     start = max(1, max_cp) if max_cp >= 2 else 1
     if nc - start < _MIN_COMPLETE and max_cp >= 2:
         max_cp = 0
         start = 1
     n_train = nc - start
-    nb = 2
-    nf = nb + 1 + (1 if max_cp >= 2 else 0)
+    nf = 2 + (1 if max_cp >= 2 else 0)
     kx = 0 if X_hist is None else X_hist.shape[2]
     X = np.empty((B, n_train, nf + kx))
     X[:, :, 0] = 1.0
-    X[:, :, 1] = (np.arange(nc, dtype=float) / nc)[start:]
-    # Under the LSR1 reparameterization (the default), the target is
-    # ``ΔL_innov`` and the lag-1 column carries a sign flip so that the
-    # Ridge shrinks ``δ₂ = 1 − β₂ → 0`` (random-walk prior).  With fewer
-    # than three training cycles the original ``L_innov`` target and a
-    # standard lag-1 column are used.
+    # With fewer than three training cycles the target is ``L_innov`` itself,
+    # on plain lag columns.
     is_diff = _DIFF_TARGET and n_train >= 3
+    lag1 = L_innov[:, start - 1 : -1]
     if is_diff:
         y_t = np.diff(L_innov[:, start - 1 :], axis=1)
-        X[:, :, nb] = -L_innov[:, start - 1 : -1]
+        X[:, :, 1] = -lag1
     else:
         y_t = np.ascontiguousarray(L_innov[:, start:])
-        X[:, :, nb] = L_innov[:, start - 1 : -1]
+        X[:, :, 1] = lag1
     if max_cp >= 2:
-        X[:, :, nb + 1] = L_innov[:, start - max_cp : nc - max_cp]
+        X[:, :, 2] = L_innov[:, start - max_cp : nc - max_cp] - (lag1 if is_diff else 0.0)
     X_fut = None
     if X_hist is not None and X_future is not None:
         # Exogenous variables live on the Level's time grid: the mean of each
@@ -489,22 +486,18 @@ def _fit(
     for sl in _blocks(B, n_train * _N_ALPHAS):
         beta[sl], loo[sl], Vt[sl], s[sl], d_avg[sl] = _ridge_sa(X[sl], y_t[sl])
     if is_diff:
-        # The Ridge fit produced δ₂; the Level coefficient is β₂ = 1 − δ₂.
-        beta[:, nb] = 1.0 - beta[:, nb]
+        # Keep ``δ, γ ≥ 0`` and ``δ + γ ≤ 1``, so that each Level is a
+        # weighted mean of past Levels plus the intercept and the recursion
+        # cannot explode; then write the equation in the lags themselves.
+        delta = np.clip(beta[:, 1], 0.0, 1.0)
+        beta[:, 1] = 1.0 - delta
+        if max_cp >= 2:
+            beta[:, 2] = np.clip(beta[:, 2], 0.0, 1.0 - delta)
+            beta[:, 1] -= beta[:, 2]
     drift = None if X_fut is None else _mv(X_fut, beta[:, nf:])
 
-    # Damped-trend extrapolation of the trend regressor; φ is capped below
-    # 1 to avoid the 1/(1−φ) blow-up.
-    phi = np.minimum(_estimate_phi(L_bc), 1.0 - _EPS)
-    steps = np.arange(1, m + 1, dtype=float)
-    with np.errstate(invalid="ignore"):
-        ph = phi[:, None]
-        damped = ((nc - 1) + ph * (1.0 - np.power(ph, steps[None, :])) / (1.0 - ph)) / nc
-    damped = np.where((phi <= _EPS)[:, None], (nc - 1.0) / nc, damped)
-
     # Per-horizon LWCP leverages projected through the Ridge SVD, along the
-    # point path.  They grow with the horizon because the trend extrapolates
-    # and the lag features become themselves predicted values.
+    # point path, as the lag features become themselves predicted values.
     hist = max(1, max_cp)
     Lp = np.concatenate([L_innov[:, nc - hist :], np.zeros((B, m))], axis=1)
     h_test = np.empty((B, m))
@@ -513,17 +506,16 @@ def _fit(
     x_j[:, 0] = 1.0
     for jj in range(m):
         ti = hist + jj
-        pred = beta[:, 0] + beta[:, 1] * damped[:, jj] + beta[:, nb] * Lp[:, ti - 1]
+        pred = beta[:, 0] + beta[:, 1] * Lp[:, ti - 1]
         if max_cp >= 2:
-            pred = pred + beta[:, nb + 1] * Lp[:, ti - max_cp]
+            pred = pred + beta[:, 2] * Lp[:, ti - max_cp]
         if drift is not None and X_fut is not None:
             pred = pred + drift[:, jj]
             x_j[:, nf:] = X_fut[:, jj]
         Lp[:, ti] = pred
-        x_j[:, 1] = damped[:, jj]
-        x_j[:, nb] = -Lp[:, ti - 1] if is_diff else Lp[:, ti - 1]
+        x_j[:, 1] = -Lp[:, ti - 1] if is_diff else Lp[:, ti - 1]
         if max_cp >= 2:
-            x_j[:, nb + 1] = Lp[:, ti - max_cp]
+            x_j[:, 2] = Lp[:, ti - max_cp] - (Lp[:, ti - 1] if is_diff else 0.0)
         u = _mv(proj, x_j)
         h_test[:, jj] = np.sum(u**2 * d_avg, axis=1)
     h_test = np.clip(h_test, 0.0, 10.0)
@@ -580,7 +572,6 @@ def _fit(
         lam=lam,
         last_L=last_L,
         beta=beta,
-        damped=damped,
         drift=drift,
         h_test=h_test,
         L_hist=L_innov[:, nc - hist :],
@@ -611,9 +602,8 @@ def _sample(
     to the plausible support.
     """
     P, m, max_cp = fit.P, fit.m, fit.max_cp
-    beta, damped, h_test, L_hist = (
+    beta, h_test, L_hist = (
         fit.beta[rows],
-        fit.damped[rows],
         fit.h_test[rows],
         fit.L_hist[rows],
     )
@@ -641,11 +631,11 @@ def _sample(
     drift = None if fit.drift is None else fit.drift[rows]
     hist = L_hist.shape[1]
     for jj in range(m):
-        c0 = (beta[:, 0] + beta[:, 1] * damped[:, jj])[:, None]
-        pred = c0 + beta[:, 2, None] * (Lf[:, :, jj - 1] if jj >= 1 else L_hist[:, -1:])
+        last = Lf[:, :, jj - 1] if jj >= 1 else L_hist[:, -1:]
+        pred = beta[:, 0, None] + beta[:, 1, None] * last
         if max_cp >= 2:
             lag = Lf[:, :, jj - max_cp] if jj >= max_cp else L_hist[:, hist + jj - max_cp, None]
-            pred = pred + beta[:, 3, None] * lag
+            pred = pred + beta[:, 2, None] * lag
         if drift is not None:
             pred = pred + drift[:, jj, None]
         Lf[:, :, jj] = pred + noise[:, :, jj]
