@@ -189,10 +189,8 @@ def _bc_inv(z: Float, lam: Float) -> Float:
 def _ridge_sa(X: Float, y: Float) -> tuple[Float, Float, Float, Float, Float]:
     """Ridge regression with LOOCV soft-average over 25 log-spaced alphas.
 
-    Under the LSR1 model, this is local linear regression at the boundary
-    `u = 1` with bandwidth `h = ∞` (global fit).  The regularization
-    `alpha` is selected by LOOCV soft-averaging — a single SVD covers all
-    alphas, so the cost is constant in the grid size.
+    The regularization `alpha` is selected by LOOCV soft-averaging — a
+    single SVD covers all alphas, so the cost is constant in the grid size.
 
     ``X`` is ``(series, n, p)`` and ``y`` is ``(series, n)``.
 

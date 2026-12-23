@@ -45,7 +45,7 @@ def _compute_shape2(L: Float, cp: int) -> tuple[Float, Mask]:
 
         ``w = max(0, 1 − (V / nc₂) / ‖r̄‖²)``,   ``S₂ = 1 + w · r̄``,
 
-    the positive-part James–Stein weight with the noise read off the
+    a positive-part weight of James–Stein type with the noise read off the
     series.  Seasons that repeat are kept, seasons that do not are dropped,
     and no form is assumed across the phases.
 

@@ -4,7 +4,7 @@
 
 Forecasts differ from 0.8.0 for the same input and seed: the Level equation and Shape₂ changed.
 
-- **Level equation without a trend**: the Ridge now fits `ΔL_t = a − δ L_{t−1} + γ (L_{t−s} − L_{t−1})`, with `s` the cross-period lag. The regressor in time and its damping factor are gone, and `δ, γ ≥ 0`, `δ + γ ≤ 1` keep the recursion from exploding.
+- **Level equation without a trend**: the Ridge now fits `ΔL_t = a − δ L_{t−1} + γ (L_{t−s} − L_{t−1})`, with `s` the cross-period lag. The regressor in time and its damping factor are gone, and `δ, γ ≥ 0`, `δ/2 + γ ≤ 1` keep the recursion from exploding: the weights of the two lags sum to at most one in absolute value.
 - **Shape₂ from measured noise**: the secondary season is the average deviation of its past cycles, shrunk to flat by the noise those cycles show. This replaces the first-harmonic prior, its BIC gate and the fixed weight `nc₂ / (nc₂ + cp)`.
 - On GIFT-Eval (97 configs, official evaluation code) relMASE / relCRPS go from 0.8295 / 0.5829 to 0.8132 / 0.5753. MASE is lower in 64 configurations and higher in 33. On the 27 Chronos zero-shot datasets the scores go from 0.8441 / 0.7069 to 0.8434 / 0.7028. The largest losses in CRPS are on daily and weekly electricity (about +20%), where a few large customers are forecast too low.
 - The benchmark tables in the README are those of 0.8.0.

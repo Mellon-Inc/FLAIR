@@ -22,8 +22,12 @@ OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reference")
 
 
 def _new_level():
-    """Level equation without a trend, bounded lags, and Shape₂ shrunk by its noise."""
+    """Level equation without a trend, bounded lags, and Shape₂ shrunk by its noise.
+
+    Exogenous variables enter as changes from the cycle before.
+    """
     design, ridge, lags = pipeline._build_level_design, pipeline._ridge_sa, {}
+    scale = pipeline._standardize_exog
 
     def build(L, X_L_std, n_complete, max_cp, n_train, nb, base, n_exog, start):
         X, y, is_diff, nf, total = design(
@@ -39,9 +43,9 @@ def _new_level():
         theta, loo, w, Vt, s, d = ridge(np.delete(X, 1, axis=1), y)
         theta, Vt = np.insert(theta, 1, 0.0), np.insert(Vt, 1, 0.0, axis=1)
         if lags["diff"]:
-            theta[2] = min(max(theta[2], 0.0), 1.0)
+            theta[2] = min(max(theta[2], 0.0), 2.0)
         if lags["season"]:
-            theta[3] = min(max(theta[3], 0.0), 1.0 - theta[2])
+            theta[3] = min(max(theta[3], 0.0), 1.0 - theta[2] / 2)
             # Back to the columns -L(t - 1) and L(t - s).
             theta[2] += theta[3]
             Vt[:, 2] += Vt[:, 3]
@@ -67,6 +71,14 @@ def _new_level():
         # Position 0 is the first cycle of the history.
         return np.array([S2[(j - first) % cp] for j in range(cp)])
 
+    def exog(X_hist, X_future, start):
+        X_hist, X_future = scale(X_hist, X_future, start)
+        # The change into the first cycle is not known and not used.
+        past = [np.zeros(X_hist.shape[1])] + [b - a for a, b in zip(X_hist, X_hist[1:])]
+        ahead = [b - a for a, b in zip([X_hist[-1], *X_future], X_future)]
+        return np.array(past), np.array(ahead)
+
+    pipeline._standardize_exog = exog
     pipeline._build_level_design = build
     pipeline._ridge_sa = fit
     pipeline._compute_shape2 = shape2

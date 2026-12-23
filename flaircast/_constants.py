@@ -36,8 +36,8 @@ _MIN_COMPLETE = 3
 _MAX_COMPLETE = 500
 
 # LSR1 reparameterization toggle.  When True, the Level Ridge fits
-# `ΔL_innov` (random-walk prior on `β₂`); when False, it fits `L_innov`
-# directly (stationary prior).  See `_forecast._build_level_design`.
+# `ΔL_innov` (random-walk prior on the lags); when False, it fits `L_innov`
+# directly (stationary prior).  See `_forecast._fit`.
 _DIFF_TARGET = True
 
 # Shape window for series with fewer than three usable cycles, where the

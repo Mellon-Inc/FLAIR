@@ -1,6 +1,6 @@
 """Tests for exogenous variable support in FLAIR.
 
-Design philosophy: standardized exog columns are appended directly to
+Design philosophy: scaled changes of the exog columns are appended directly to
 the Level Ridge feature matrix.  No BIC gate, no model selection — the
 LOOCV soft-averaged Ridge inside `_ridge_sa` already shrinks columns
 that don't help LOO error, so noise exog is naturally damped.
@@ -203,6 +203,21 @@ class TestExogEffect:
         diff = np.abs(s_no.mean(axis=0) - s_ex.mean(axis=0))
         # Exog must produce a non-negligible shift in the point forecast.
         assert diff.mean() > 1.0, f"exog shift {diff.mean():.4f} is negligible"
+
+    def test_effect_ends_with_the_variable(self):
+        """A one-day event moves its own day, not the days after it."""
+        rng = np.random.RandomState(3)
+        n, h = 300, 10
+        x = (rng.rand(n + h) < 0.1).astype(float)
+        x[n:] = 0.0
+        x[n + 3] = 1.0
+        y = 100 + np.cumsum(rng.normal(0, 1, n + h)) + 30 * x
+        kw = dict(n_samples=200, seed=0, X_hist=x[:n])
+        quiet = np.median(forecast(y[:n], h, "Y", X_future=np.zeros(h), **kw), axis=0)
+        event = np.median(forecast(y[:n], h, "Y", X_future=x[n:], **kw), axis=0)
+        effect = event - quiet
+        assert 20 < effect[3] < 40
+        assert np.abs(np.delete(effect, 3)).max() < 0.25 * effect[3]
 
     def test_noise_exog_drift_is_small(self, noise_exog):
         """Pure noise exog must not move the forecast by more than 0.1σ.

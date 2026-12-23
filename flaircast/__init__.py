@@ -15,10 +15,8 @@ and one period found in the data (the strongest periodogram peak, which
 also pays for the search).
 
 Secondary periodicity in Level is handled by Shape₂ deseasonalization:
-the proportional decomposition is applied recursively, with the raw
-Shape₂ estimate shrunk toward a BIC-selected prior (first harmonic
-or flat) via empirical Bayes — the same MDL principle used for
-primary period selection.
+the average deviation of the past secondary seasons, shrunk to flat by
+the noise that those seasons show around their average.
 
 When data has too few complete periods for a stable Ridge (fewer than 7,
 or two more per exogenous column), FLAIR degenerates to P=1 (Ridge on raw

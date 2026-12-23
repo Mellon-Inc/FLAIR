@@ -19,7 +19,7 @@ from flaircast import (
     _resolve_freq,
     _ridge_sa,
 )
-from flaircast._forecast import _fit
+from flaircast._forecast import _fit, forecast_many
 from flaircast._level import _mp_median, _optshrink_factor
 from flaircast._stack import _BRENT_MIN_STACK, _POWER_MIN_SIZE, _fminbound, _rank1_residual
 
@@ -403,9 +403,9 @@ class TestRank1Residual:
 
 
 class TestLevelEquation:
-    def test_lag_weights_are_a_sub_average(self):
-        # Each Level is a weighted mean of past Levels plus the intercept, so
-        # the recursion cannot explode whatever the history looks like.
+    def test_lag_weights_sum_to_at_most_one(self):
+        # In absolute value, so that the recursion cannot explode whatever
+        # the history looks like.
         rng = np.random.RandomState(0)
         noise = rng.normal(0, 1, (60, 40 * 7))
         tail = np.vstack([noise[:20], np.cumsum(noise[20:40], axis=1), np.exp(noise[40:])])
@@ -413,5 +413,19 @@ class TestLevelEquation:
         fit = _fit(1, (7,), 7, tail, scale, y_min, 50)
         assert fit.max_cp == 7
         lag1, season = fit.beta[:, 1], fit.beta[:, 2]
-        assert (lag1 >= 0).all() and (season >= 0).all()
-        assert (lag1 + season <= 1 + 1e-12).all()
+        assert (season >= 0).all()
+        assert (np.abs(lag1) + season <= 1 + 1e-12).all()
+
+    def test_three_points_are_bounded_too(self):
+        tail = np.array([[100.0, 101.0, 150.0], [100.0, 90.0, 10.0], [5.0, 5.0, 5.0]])
+        fit = _fit(1, (), 1, tail, tail.std(axis=1), tail.min(axis=1), 40)
+        assert (np.abs(fit.beta[:, 1]) <= 1 + 1e-12).all()
+
+    def test_alternating_level_is_followed(self):
+        # High and low cycles in turn: the forecast alternates around the
+        # mean instead of staying at one extreme.
+        t = np.arange(50)
+        rng = np.random.RandomState(0)
+        y = 100 + 20 * (-1.0) ** t + rng.normal(0, 2, (20, 50))
+        median = np.median(forecast_many(list(y[:, :40]), 10, "Y", 200, seeds=0), axis=1)
+        assert np.abs(median - y[:, 40:]).mean() < 8

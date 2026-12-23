@@ -147,11 +147,11 @@ The M4 Monthly row leaves out 13 more series where P=11 is found but the history
 
 1. **MDL Period Selection**: BIC per observation on the SVD spectrum selects the primary period P. The candidates are the calendar periods of the frequency, one period found in the data, and a P=1 null model (mean + noise) that tests whether periodicity exists at all. The period found in the data is the strongest peak of the periodogram relative to a fitted AR(1) spectrum. It pays an extra `2 log(M) / T` for the search over M frequencies, and its Shape alone must be worth its cost ([details](#periods-outside-the-calendar))
 2. **Location shift**: the series is shifted by `max(c × std − min, 0)`, with `c` chosen from a fixed grid (0.01 to 10) as the value that brings the period-folded matrix closest to rank one. A multiplicative series keeps a shift near zero; an additive seasonal pattern gets a large one. The shift scales with the data, so it does not depend on units
-3. **Reshape** the series into a (P × n_complete) matrix. Dynamic DoF guard (n_train >= 2p) ensures the Ridge fit is stable
+3. **Reshape** the series into a (P × n_complete) matrix. Dynamic DoF guard (n_train >= 2p + 2) ensures the Ridge fit is stable
 4. **Shape** = frozen average of within-period proportions over the last K periods. K is read from the variogram of the proportions, `D_h = mean ‖p_c − p_{c−h}‖²`: it is the smallest minimiser of `B(K) = (1/K) Σ_{k≤K} D_k − (1/K²) Σ_{d<K} (K−d) D_d`, the expected error of a K-period average against the next period. A stable Shape gets a long window, a drifting Shape a short one (K ≤ 50; K = 2 with fewer than 3 periods)
 5. **Level** = period totals, denoised by Gavish-Donoho 2014 optimal Frobenius shrinkage (reuses the singular values from the shift selection, no extra matrix decomposition)
 6. **Shape₂** = secondary periodic pattern in Level (a calendar period that is a multiple of P, such as 168 for P=24), estimated as `1 + w × r̄`, where `r̄` is the average deviation of its past cycles and `w = max(0, 1 − noise / ‖r̄‖²)` shrinks it by the noise those cycles show. A pattern that repeats is kept, one that does not is dropped. Level is deseasonalized by dividing by Shape₂
-7. **Ridge** on deseasonalized Level: Box-Cox → prior-centered reparameterization (random-walk prior) → `ΔL_t = a − δ L_{t−1} + γ (L_{t−s} − L_{t−1})` with δ, γ ≥ 0 and δ + γ ≤ 1, so the recursion cannot explode → LOOCV soft-average. There is no regressor in time
+7. **Ridge** on deseasonalized Level: Box-Cox → prior-centered reparameterization (random-walk prior) → `ΔL_t = a − δ L_{t−1} + γ (L_{t−s} − L_{t−1})` with δ, γ ≥ 0 and δ/2 + γ ≤ 1, so the weights of the two lags sum to at most one in absolute value and the recursion cannot explode → LOOCV soft-average. There is no regressor in time
 8. **Stochastic Level paths**: bootstrap of LOOCV residuals, scaled by LWCP leverages per horizon step
 9. **Phase noise**: scenario-coherent column sampling from the rank-1 residual matrix. Residuals are centred per phase, so the noise carries spread only and does not move the frozen Shape, and they are deflated with the horizon. Combined with Level paths: `sample = Level_path × Shape × (1 + phase_noise)`
 10. **Support**: samples are clipped to `[floor, recent max + recent range]`. The floor is 0 for a non-negative series, so a declining series can go below its past minimum; a series with negative values gets the lower of its global minimum and `recent min − recent range`
@@ -311,11 +311,11 @@ for series, X_h, X_f in dataset:
 
 ### Exogenous variables
 
-FLAIR accepts an arbitrary number of per-step exogenous columns. The columns are z-scored using training-window statistics, aggregated to the per-period (Level) timescale via period mean, and appended directly to the Level Ridge feature matrix. **No new hyperparameters, no model selection** — the existing LOOCV soft-averaged Ridge inside `_ridge_sa` handles regularization, so noise covariates are naturally damped without any explicit gating step. "One Ridge" is preserved.
+FLAIR accepts an arbitrary number of per-step exogenous columns. The columns are aggregated to the per-period (Level) timescale via period mean, scaled by their standard deviation in the training window, and appended to the Level Ridge as changes from the period before, `θ Δx_t`, like the Level itself. **No new hyperparameters, no model selection** — the existing LOOCV soft-averaged Ridge inside `_ridge_sa` handles regularization, so noise covariates are naturally damped without any explicit gating step. "One Ridge" is preserved.
 
 - **Recommended setup**: at least a few dozen complete periods of training data (e.g. 60–90 days for daily exog, 60+ days for hourly exog) for stable coefficient estimates.
-- **Validated improvements**: see `validation/` for rolling-origin benchmarks. UCI Bike Sharing daily: MASE −8.9% (10/12 origins win). Jena Climate hourly: MASE −18.7% (20/24 origins win).
-- **Graceful degradation**: passing pure-noise exog inflates MASE by less than 1% on average, with bounded worst-case behavior.
+- **Validated improvements**: see `validation/` for rolling-origin benchmarks. UCI Bike Sharing daily: MASE −15.5% (10/12 origins win), and −5.2% over 117 origins. Jena Climate hourly: MASE −18.7% (20/24 origins win), measured with 0.8.0.
+- **Graceful degradation**: passing pure-noise exog changes MASE by about 1% on average (+1.1% with three noise columns on Bike Sharing, 117 origins).
 - **Limitation**: exog is coupled to the Level (per-period) factor only. Intra-period variation in `X` (e.g. hourly temperature within a daily period) is collapsed by the period mean and is not captured.
 
 End-to-end walkthrough on the UCI Bike Sharing dataset: [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Mellon-Inc/FLAIR/blob/main/examples/exogenous_variables.ipynb)
@@ -339,7 +339,7 @@ FLAIR applies the **Minimum Description Length** principle at every scale:
 | Shape | Frozen K-period average, K from the variogram | Structural (not learned), cannot overfit |
 | Shape₂ | Shrinkage by the measured noise | Kept only as far as its cycles agree |
 | Ridge α | LOOCV soft-average | Select model complexity via cross-validation |
-| DoF guard | n_train >= 2p | Ensures LOOCV leverage stability |
+| DoF guard | n_train >= 2p + 2 | Ensures LOOCV leverage stability, with a margin of two cycles |
 
 ## Limitations
 

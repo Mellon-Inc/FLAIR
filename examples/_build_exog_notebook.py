@@ -94,8 +94,8 @@ samples = forecast(
 Under the hood:
 
 - `X_hist` and `X_future` are aggregated to the per-period (Level) timescale via period mean.
-- The columns are z-scored using **training-window statistics only** so the Ridge regularization sees comparable scales.
-- The standardized columns are appended directly to the Level Ridge feature matrix — **no separate gating step**.  FLAIR's existing LOOCV soft-averaged Ridge already shrinks columns whose contribution to leave-one-out error is negligible, so noise covariates are naturally damped.
+- The columns are divided by their **training-window standard deviation** so the Ridge regularization sees comparable scales.
+- Their changes from the period before are appended directly to the Level Ridge feature matrix, which models the change of the Level — **no separate gating step**.  FLAIR's existing LOOCV soft-averaged Ridge already shrinks columns whose contribution to leave-one-out error is negligible, so noise covariates are naturally damped.
 
 "One Ridge" is preserved.  When `X_hist=None` the result is bit-identical to a call without the exog arguments.""",
         cell_id="why-exog",
@@ -253,7 +253,7 @@ print(f"{'sMAPE':<8} {sm_no:>10.2f} {sm_ex:>10.2f}   {(sm_ex / sm_no - 1) * 100:
     ),
     md(
         """\
-A single train/test split is noisy.  For a proper rolling-origin evaluation across 12 forecast origins (covering year 2 of the dataset) FLAIR + exog reduces MASE by **−8.9%** and wins **10 out of 12** origins.  See `validation/validate_bike_daily.py` in the FLAIR repository for the full benchmark.""",
+A single train/test split is noisy.  For a proper rolling-origin evaluation across 12 forecast origins (covering year 2 of the dataset) FLAIR + exog changes MASE by **−15.5%** and wins **10 out of 12** origins.  See `validation/validate_bike_daily.py` in the FLAIR repository for the full benchmark.""",
         cell_id="metrics-note",
     ),
     md(
