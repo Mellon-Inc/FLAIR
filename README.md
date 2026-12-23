@@ -150,8 +150,8 @@ The M4 Monthly row leaves out 13 more series where P=11 is found but the history
 3. **Reshape** the series into a (P × n_complete) matrix. Dynamic DoF guard (n_train >= 2p) ensures the Ridge fit is stable
 4. **Shape** = frozen average of within-period proportions over the last K periods. K is read from the variogram of the proportions, `D_h = mean ‖p_c − p_{c−h}‖²`: it is the smallest minimiser of `B(K) = (1/K) Σ_{k≤K} D_k − (1/K²) Σ_{d<K} (K−d) D_d`, the expected error of a K-period average against the next period. A stable Shape gets a long window, a drifting Shape a short one (K ≤ 50; K = 2 with fewer than 3 periods)
 5. **Level** = period totals, denoised by Gavish-Donoho 2014 optimal Frobenius shrinkage (reuses the singular values from the shift selection, no extra matrix decomposition)
-6. **Shape₂** = secondary periodic pattern in Level (a calendar period that is a multiple of P, such as 168 for P=24), estimated as `w × raw + (1−w) × prior`, where `w = nc₂/(nc₂+cp)`. The prior is selected by BIC: first harmonic (2 params) when justified, flat (0 params) otherwise. Level is deseasonalized by dividing by Shape₂
-7. **Ridge** on deseasonalized Level: Box-Cox → prior-centered reparameterization (random-walk prior) → intercept + trend + lags → LOOCV soft-average
+6. **Shape₂** = secondary periodic pattern in Level (a calendar period that is a multiple of P, such as 168 for P=24), estimated as `1 + w × r̄`, where `r̄` is the average deviation of its past cycles and `w = max(0, 1 − noise / ‖r̄‖²)` shrinks it by the noise those cycles show. A pattern that repeats is kept, one that does not is dropped. Level is deseasonalized by dividing by Shape₂
+7. **Ridge** on deseasonalized Level: Box-Cox → prior-centered reparameterization (random-walk prior) → `ΔL_t = a − δ L_{t−1} + γ (L_{t−s} − L_{t−1})` with δ, γ ≥ 0 and δ + γ ≤ 1, so the recursion cannot explode → LOOCV soft-average. There is no regressor in time
 8. **Stochastic Level paths**: bootstrap of LOOCV residuals, scaled by LWCP leverages per horizon step
 9. **Phase noise**: scenario-coherent column sampling from the rank-1 residual matrix. Residuals are centred per phase, so the noise carries spread only and does not move the frozen Shape, and they are deflated with the horizon. Combined with Level paths: `sample = Level_path × Shape × (1 + phase_noise)`
 10. **Support**: samples are clipped to `[floor, recent max + recent range]`. The floor is 0 for a non-negative series, so a declining series can go below its past minimum; a series with negative values gets the lower of its global minimum and `recent min − recent range`
@@ -337,7 +337,7 @@ FLAIR applies the **Minimum Description Length** principle at every scale:
 | Location shift | Smallest rank-1 residual over a std-relative grid | Choose between a multiplicative and an additive reading |
 | Rank-1 σ₁ | Gavish-Donoho shrinkage | Minimax-optimal denoising of the leading singular value |
 | Shape | Frozen K-period average, K from the variogram | Structural (not learned), cannot overfit |
-| Shape₂ | BIC-gated shrinkage | BIC selects prior: harmonic (2 params) vs flat (0 params) |
+| Shape₂ | Shrinkage by the measured noise | Kept only as far as its cycles agree |
 | Ridge α | LOOCV soft-average | Select model complexity via cross-validation |
 | DoF guard | n_train >= 2p | Ensures LOOCV leverage stability |
 

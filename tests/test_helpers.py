@@ -19,6 +19,7 @@ from flaircast import (
     _resolve_freq,
     _ridge_sa,
 )
+from flaircast._forecast import _fit
 from flaircast._level import _mp_median, _optshrink_factor
 from flaircast._stack import _BRENT_MIN_STACK, _POWER_MIN_SIZE, _fminbound, _rank1_residual
 
@@ -255,6 +256,29 @@ class TestComputeShape2:
         assert S2.shape == (1, cp)
         assert np.argmax(S2[0]) == 5 and np.argmin(S2[0]) == 6
 
+    def test_repeating_season_is_kept_whole(self):
+        # Identical seasons carry no noise: the average is not shrunk, and
+        # position 0 is the first cycle of the history (59 = 8 * 7 + 3).
+        season = np.array([1.2, 0.8, 1.0, 1.1, 0.9, 1.3, 0.7])
+        L = 50.0 * season[np.arange(59) % 7]
+        S2, _ = _compute_shape2(L[None], cp=7)
+        np.testing.assert_allclose(S2[0], season, atol=1e-6)
+
+    def test_noise_is_shrunk_to_nearly_flat(self):
+        rng = np.random.RandomState(3)
+        L = 100.0 + rng.normal(0, 10, (200, 28))
+        S2, _ = _compute_shape2(L, cp=7)
+        raw = L.reshape(200, 4, 7).mean(axis=1) / L.mean(axis=1)[:, None] - 1
+        # Half of the pure-noise series are set exactly flat, and the rest
+        # keep a small part of the raw average.
+        assert np.mean(np.ptp(S2, axis=1) == 0) > 0.4
+        assert np.sum((S2 - 1) ** 2) < 0.25 * np.sum(raw**2)
+
+    def test_growth_is_not_a_season(self):
+        L = 100.0 + 2.0 * np.arange(42)
+        S2, _ = _compute_shape2(L[None], cp=7)
+        np.testing.assert_allclose(S2[0], 1.0, atol=1e-9)
+
     def test_zero_level_is_flat(self):
         # No proportions can be taken of a zero Level: Shape₂ is 1.
         S2, flat = _compute_shape2(np.zeros((1, 20)), cp=7)
@@ -373,3 +397,21 @@ class TestRank1Residual:
         together = _rank1_residual(G)
         for i in range(len(G)):
             assert _rank1_residual(G[i : i + 1])[0] == together[i]
+
+
+# ── Level equation ────────────────────────────────────────────────────
+
+
+class TestLevelEquation:
+    def test_lag_weights_are_a_sub_average(self):
+        # Each Level is a weighted mean of past Levels plus the intercept, so
+        # the recursion cannot explode whatever the history looks like.
+        rng = np.random.RandomState(0)
+        noise = rng.normal(0, 1, (60, 40 * 7))
+        tail = np.vstack([noise[:20], np.cumsum(noise[20:40], axis=1), np.exp(noise[40:])])
+        scale, y_min = tail.std(axis=1), tail.min(axis=1)
+        fit = _fit(1, (7,), 7, tail, scale, y_min, 50)
+        assert fit.max_cp == 7
+        lag1, season = fit.beta[:, 1], fit.beta[:, 2]
+        assert (lag1 >= 0).all() and (season >= 0).all()
+        assert (lag1 + season <= 1 + 1e-12).all()

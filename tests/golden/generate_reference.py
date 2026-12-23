@@ -3,8 +3,9 @@
 
 `forecast()` used to be a separate implementation that handled one series at a
 time.  Its last version (commit 7c5b8bc) is the independent reference for the
-pipeline on stacks, so these snapshots come from that commit and must not be
-regenerated from the current code:
+pipeline on stacks.  The Level equation and Shape₂ have changed since, so
+`_new_level` puts the new ones into that implementation, written for one
+series.  The snapshots must not be regenerated from the current code:
 
     git worktree add /tmp/reference 7c5b8bc
     PYTHONPATH=/tmp/reference python tests/golden/generate_reference.py
@@ -14,9 +15,61 @@ import os
 
 import numpy as np
 
+import flaircast._forecast as pipeline
 from flaircast import forecast
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reference")
+
+
+def _new_level():
+    """Level equation without a trend, bounded lags, and Shape₂ shrunk by its noise."""
+    design, ridge, lags = pipeline._build_level_design, pipeline._ridge_sa, {}
+
+    def build(L, X_L_std, n_complete, max_cp, n_train, nb, base, n_exog, start):
+        X, y, is_diff, nf, total = design(
+            L, X_L_std, n_complete, max_cp, n_train, nb, base, n_exog, start
+        )
+        lags.update(diff=is_diff, season=is_diff and max_cp >= 2)
+        if lags["season"]:
+            X[:, 3] += X[:, 2]  # L(t - s) - L(t - 1)
+        return X, y, is_diff, nf, total
+
+    def fit(X, y):
+        # No regressor in time: column 1 is left out of the fit.
+        theta, loo, w, Vt, s, d = ridge(np.delete(X, 1, axis=1), y)
+        theta, Vt = np.insert(theta, 1, 0.0), np.insert(Vt, 1, 0.0, axis=1)
+        if lags["diff"]:
+            theta[2] = min(max(theta[2], 0.0), 1.0)
+        if lags["season"]:
+            theta[3] = min(max(theta[3], 0.0), 1.0 - theta[2])
+            # Back to the columns -L(t - 1) and L(t - s).
+            theta[2] += theta[3]
+            Vt[:, 2] += Vt[:, 3]
+        return theta, loo, w, Vt, s, d
+
+    def shape2(L, cp, n_complete):
+        seasons = n_complete // cp
+        if seasons < 2:
+            return None
+        if L.mean() < 1e-10:
+            return np.ones(cp)
+        first = n_complete - seasons * cp
+        rows = [L[first + i * cp : first + (i + 1) * cp] / L.mean() for i in range(seasons)]
+        slope = np.gradient([r.mean() for r in rows]) / cp
+        ramp = np.arange(cp) - (cp - 1) / 2
+        dev = [r - r.mean() - b * ramp for r, b in zip(rows, slope)]
+        mean = sum(dev) / seasons
+        noise = sum(((d - mean) ** 2).sum() for d in dev) / (seasons - 1) / seasons
+        size = (mean**2).sum()
+        weight = max(0.0, 1.0 - noise / size) if size > 1e-30 else 0.0
+        S2 = np.maximum(1.0 + weight * mean, 1e-6)
+        S2 /= S2.mean()
+        # Position 0 is the first cycle of the history.
+        return np.array([S2[(j - first) % cp] for j in range(cp)])
+
+    pipeline._build_level_design = build
+    pipeline._ridge_sa = fit
+    pipeline._compute_shape2 = shape2
 
 
 def _season(seed, n, period, noise=3.0):
@@ -73,6 +126,7 @@ def cases():
 
 
 def main():
+    _new_level()
     os.makedirs(OUT, exist_ok=True)
     for name, y, horizon, freq, xh, xf in cases():
         samples = forecast(y, horizon, freq, n_samples=20, seed=42, X_hist=xh, X_future=xf)

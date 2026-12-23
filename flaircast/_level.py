@@ -7,7 +7,6 @@ This module hosts the per-period Level pipeline:
   (`_ridge_sa`)
 - Gavish-Donoho 2014 optimal Frobenius shrinkage of the rank-1 singular
   value of the period-folded snapshot (`_optshrink_factor`)
-- Damped-trend coefficient estimator (`_estimate_phi`)
 
 The Level itself (per-period sums of the period-folded matrix) is built
 inside `_forecast`; this module provides the operators that act on it.
@@ -32,7 +31,7 @@ from ._constants import (
     _MIN_POSITIVE_FOR_BC,
     _N_ALPHAS,
 )
-from ._stack import Float, Index, _blocks, _dot, _fminbound, _mv, _pow_scalar
+from ._stack import Float, Index, _blocks, _fminbound, _mv, _pow_scalar
 
 # Grid over the admissible Box-Cox range [0, 1] for `_bc_lambda`.
 _BC_GRID = np.linspace(0.0, 1.0, 41)
@@ -319,28 +318,3 @@ def _mp_median(beta: float) -> float:
 
     result: float = float(brentq(cdf_minus_half, y_minus + _EPS, y_plus - _EPS, xtol=1e-8))
     return result
-
-
-# ── Damped trend (LSR1 boundary extrapolation) ─────────────────────────
-
-
-def _estimate_phi(L_bc: Float) -> Float:
-    """Estimate the trend damping factor from `lag-1 autocorr(diff(L_bc))`.
-
-    Under the LSR1 model, `L ∈ Hölder(2)` so the trend change rate is
-    bounded.  `phi = max(rho_1(ΔL), 0)` measures trend persistence:
-    `phi > 0` means the trend is self-reinforcing; `phi = 0` means
-    mean-reverting or noisy, warranting full damping of the linear
-    extrapolation.
-
-    ``L_bc`` is ``(series, cycle)``.
-    """
-    dL = np.diff(L_bc, axis=1)
-    if dL.shape[1] < 5:
-        return np.zeros(dL.shape[0])
-    dc = np.ascontiguousarray(dL - dL.mean(axis=1)[:, None])
-    c0 = _dot(dc, dc)
-    c1 = _dot(np.ascontiguousarray(dc[:, :-1]), np.ascontiguousarray(dc[:, 1:]))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        phi = np.maximum(c1 / c0, 0.0)
-    return np.where(c0 < _EPS, 0.0, phi)  # type: ignore[no-any-return]

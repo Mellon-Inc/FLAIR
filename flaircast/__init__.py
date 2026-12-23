@@ -38,8 +38,8 @@ Module map (paper section ↔ file):
 - `_stack`      — arithmetic on stacks of series (the pipeline's only form)
 - `_period`     — MDL period selection (BIC on the SVD spectrum) among the
                   calendar periods, the strongest periodogram peak and P = 1
-- `_shape`      — Shape₁ (frozen K-period average) and Shape₂ (BIC-gated)
-- `_level`      — Box-Cox, Ridge with LOOCV soft-average + LWCP, damped trend
+- `_shape`      — Shape₁ (frozen K-period average) and Shape₂ (shrunk by its own noise)
+- `_level`      — Box-Cox, Ridge with LOOCV soft-average + LWCP
 - `_forecast`   — the pipeline: `forecast_many()`, `forecast()` and the `FLAIR` class
 
 Example:
@@ -75,7 +75,6 @@ from ._frequency import _resolve_freq as _resolve_freq
 from ._level import _bc as _bc
 from ._level import _bc_inv as _bc_inv
 from ._level import _bc_lambda as _bc_lambda
-from ._level import _estimate_phi as _estimate_phi
 from ._level import _ridge_sa as _ridge_sa
 from ._period import _select_period as _select_period
 from ._shape import _compute_cross_periods as _compute_cross_periods

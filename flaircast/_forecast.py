@@ -819,10 +819,11 @@ def forecast_many(
                     # Ridge DoF guard.  The Level Ridge LOOCV is stable when
                     # the max leverage ``h_ii ≤ 0.5``, which requires
                     # ``n_train ≥ 2p`` for ``p`` Ridge features (intercept +
-                    # trend + lag-1 + optional cross-period lag + exog).  With
-                    # fewer complete cycles the LOOCV residuals are dominated
-                    # by leverage and the predictive intervals blow up, so the
-                    # series is forecast without a period.
+                    # lag-1 + optional cross-period lag + exog); two more
+                    # cycles are asked for as a margin.  With fewer complete
+                    # cycles the LOOCV residuals are dominated by leverage and
+                    # the predictive intervals blow up, so the series is
+                    # forecast without a period.
                     _, max_cp = _compute_cross_periods(list(secondary), P, period, n_complete)
                     start = max_cp if max_cp >= 2 else 1
                     if n_complete - start < 2 * (3 + (1 if max_cp >= 2 else 0) + k):

@@ -11,11 +11,9 @@ Hosts the two Shape stages of the FLAIR pipeline:
   weekly structure via cross-period lags, so FLAIR uses one Shape
   with no context conditioning.
 
-- `_compute_shape2` — Shape₂ (BIC-gated empirical Bayes shrinkage of a
-  secondary periodic Level pattern, e.g. annual seasonality of a daily
-  series).  Selects between a first-harmonic prior (2 params) and the
-  flat prior (0 params) by the same MDL principle FLAIR uses for
-  primary period selection.
+- `_compute_shape2` — Shape₂, a secondary periodic Level pattern (e.g. the
+  day of the week of hourly data): the average over its past cycles,
+  shrunk to flat by the noise those cycles show.
 
 - `_compute_cross_periods` — derives Ridge cross-period lag indices
   from the secondary periods of the calendar.
