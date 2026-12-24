@@ -489,6 +489,19 @@ def _fit(
     for sl in _blocks(B, n_train * _N_ALPHAS):
         beta[sl], loo[sl], Vt[sl], s[sl], d_avg[sl] = _ridge_sa(X[sl], y_t[sl])
     if is_diff:
+        # ``δ, γ ≥ 0``: a lag that comes out negative is dropped and the Ridge
+        # solved again.  Setting its coefficient to zero alone would leave
+        # the others at values fitted next to it: a Level that oscillates out
+        # of step with the season lag has ``γ ≪ 0`` and a ``δ`` far too large.
+        for _ in range(nf - 1):
+            bad = beta[:, 1:nf] < 0.0
+            r = np.flatnonzero(bad.any(axis=1))
+            if len(r) == 0:
+                break
+            X[r, :, 1:nf] *= ~bad[r, None, :]
+            for sl in _blocks(len(r), n_train * _N_ALPHAS):
+                q = r[sl]
+                beta[q], loo[q], Vt[q], s[q], d_avg[q] = _ridge_sa(X[q], y_t[q])
         # Keep ``δ, γ ≥ 0`` and ``δ/2 + γ ≤ 1``.  The weights of the two lags,
         # ``1 − δ − γ`` and ``γ``, then have absolute values that sum to at
         # most one, so the recursion cannot explode.  A Level that alternates

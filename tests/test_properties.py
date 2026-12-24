@@ -52,3 +52,20 @@ class TestProperties:
         horizon = max(1, _get_period(freq))
         result = forecast(y, horizon, freq, n_samples=5)
         assert result.dtype == np.float64
+
+
+def test_level_that_oscillates_out_of_step_with_the_season():
+    """The daily totals of a 100-hour cycle are no weekly season (γ < 0).
+
+    Cutting γ at zero without solving again left δ at its bound, and the
+    forecast alternated between two values far outside the series.
+    """
+    t = np.arange(56 * 24 + 168)
+    errors = []
+    for seed in range(5):
+        rng = np.random.default_rng(seed)
+        y = 50 + 10 * np.sin(2 * np.pi * t / 24) + 8 * np.sin(2 * np.pi * (t / 100 + rng.random()))
+        y += rng.normal(size=len(t))
+        point = np.median(forecast(y[:-168], 168, "H", seed=0), axis=0)
+        errors.append(np.mean(np.abs(point - y[-168:])))
+    assert np.mean(errors) < 6.5  # 5.1 is the mean size of the 100-hour cycle, it was 19
