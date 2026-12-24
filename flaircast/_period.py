@@ -249,12 +249,12 @@ def _foreign_cycles(Y: Float, P: Index, calendar: list[int], horizon: int) -> tu
     The phase means of ``P``, and those of the calendar periods it divides if
     they are worth their cost, are taken out of the detrended row, with an
     amplitude that may grow or shrink in time (`_swell`).  Otherwise a season
-    that grows would leave two peaks next to its own.  If the periodogram of what is left has
-    a peak (`_spectral_period`) and the Shape of that period is worth its cost
-    and the search (`_shape_gain`), its phase means are a cycle of their own.
-    They are taken out too, and the search repeats until nothing is accepted.
-    Divisors and multiples of ``P`` and of the calendar periods are not
-    searched for.
+    that grows would leave two peaks next to its own.  If the periodogram of
+    what is left has a peak (`_spectral_period`) and the Shape of that period
+    is worth its cost and the search (`_shape_gain`), its phase means are a
+    cycle of their own.  They are taken out too, and the search repeats until
+    nothing is accepted.  Divisors and multiples of ``P`` and of the calendar
+    periods are not searched for.
 
     Returns the sum of these cycles over the history ``(series, n)`` and over
     the horizon ``(series, horizon)``; both are zero for most series.
