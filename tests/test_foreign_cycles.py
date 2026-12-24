@@ -15,8 +15,8 @@ def _day(seed, noise=1.0):
     return 50 + 10 * np.sin(2 * np.pi * (T / 24 + rng.random())) + noise * rng.normal(size=N + H)
 
 
-def _error(y):
-    return np.mean(np.abs(np.median(forecast(y[:N], H, "H", seed=0), axis=0) - y[N:]))
+def _error(y, n=N):
+    return np.mean(np.abs(np.median(forecast(y[:n], H, "H", seed=0), axis=0) - y[n:]))
 
 
 @pytest.mark.parametrize("q", [17, 30, 36, 60, 100])
@@ -52,3 +52,31 @@ def test_does_not_depend_on_the_other_series():
     many = forecast_many(ys, H, "H", seeds=0)
     for y, out in zip(ys, many):
         np.testing.assert_allclose(out, forecast(y, H, "H", seed=0), rtol=0, atol=1e-7)
+
+
+@pytest.mark.parametrize("n", [360, 504, 672])
+def test_a_few_weeks_are_enough(n):
+    # From 504 on there are three weeks, whose mean would absorb part of the 60 hours.
+    err = [
+        _error((_day(s) + 8 * np.sin(2 * np.pi * (T / 60 + s / 5)))[N - n :], n) for s in range(5)
+    ]
+    assert np.mean(err) < 1.3
+
+
+def test_growing_season_leaves_no_cycles_next_to_it():
+    t = np.arange(132)
+    rng = np.random.default_rng(0)
+    y = (100 + 30 * np.sin(2 * np.pi * t / 12)) * np.exp(0.01 * t)
+    Y = y * (1 + 0.02 * rng.normal(size=(50, 132)))
+    past, _ = _foreign_cycles(Y, np.full(50, 12), [12], 12)
+    assert np.mean(past.any(axis=1)) < 0.05
+
+
+def test_cycle_of_an_exogenous_variable_ends_with_it():
+    rng = np.random.default_rng(0)
+    t = np.arange(314)
+    x = (t % 20 < 10).astype(float)
+    x[300:] = 0.0
+    y = 100 + 20 * x + 10 * np.sin(2 * np.pi * t / 7) + rng.normal(size=314)
+    point = np.median(forecast(y[:300], 14, "D", seed=0, X_hist=x[:300], X_future=x[300:]), axis=0)
+    assert np.mean(np.abs(point - y[300:])) < 2
