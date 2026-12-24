@@ -24,13 +24,15 @@ from flaircast import FLAIR, forecast
 
 @pytest.fixture()
 def informative_exog():
-    """Daily series where a slow exog drives a clear additive effect."""
+    """Daily series where a wandering exog drives a clear additive effect."""
     rng = np.random.RandomState(42)
     n, h = 300, 14
     t = np.arange(n)
-    x = np.sin(2 * np.pi * t / 60)  # slow signal, not aligned with weekly period
+    # Not a cycle: the forecast finds those without the variable.
+    x_all = np.cumsum(np.random.RandomState(1).randn(n + h)) / 5
+    x = x_all[:n]
     y = 100 + 20 * x + 40 * np.sin(2 * np.pi * t / 7) + rng.randn(n) * 0.5
-    x_future = np.sin(2 * np.pi * np.arange(n, n + h) / 60)
+    x_future = x_all[n:]
     return y, h, "D", x, x_future
 
 

@@ -18,6 +18,11 @@ strongest peak of the periodogram, for cycles such as those of a machine.
 A calendar period is given by the frequency, but this one was searched for
 in the data, so it is accepted only if its Shape alone pays for itself,
 including the cost of naming one of the ``M`` searched frequencies.
+
+One period is folded, and the Level carries its multiples.  A cycle that is
+neither (60 hours next to a day) fits nowhere, so `_foreign_cycles` runs the
+same search and the same test on what the fold leaves and takes such cycles
+out of the series.
 """
 
 from __future__ import annotations
@@ -214,3 +219,59 @@ def _select_period(Y: Float, candidates: list[int]) -> Index:
         better &= _shape_gain(_detrend(Ysel[rows]), p) > search
         best_P[rows[better]] = p
     return best_P
+
+
+def _cycle(X: Float, p: int, t: Index) -> Float:
+    """Mean of each phase of ``p`` over the complete cycles at the end of ``X``.
+
+    Evaluated at the times ``t``, counted from the end of ``X`` (the first
+    step ahead is 0, the last observation -1).
+    """
+    B, n = X.shape
+    nc = n // p
+    return np.mean(X[:, n - nc * p :].reshape(B, nc, p), axis=1)[:, t % p]  # type: ignore[no-any-return]
+
+
+def _foreign_cycles(Y: Float, P: Index, calendar: list[int], horizon: int) -> tuple[Float, Float]:
+    """Cycles that fit neither the period of a row nor its multiples.
+
+    The phase means of ``P`` and of the calendar periods it divides are
+    taken out of the detrended row.  If the periodogram of what is left has
+    a peak (`_spectral_period`) and the Shape of that period is worth its cost
+    and the search (`_shape_gain`), its phase means are a cycle of their own.
+    They are taken out too, and the search repeats until nothing is accepted.
+
+    Returns the sum of these cycles over the history ``(series, n)`` and over
+    the horizon ``(series, horizon)``; both are zero for most series.
+    """
+    B, n = Y.shape
+    past, future = np.zeros((B, n)), np.zeros((B, horizon))
+    T = min(n, _MAX_COMPLETE * min(calendar)) if calendar else n
+    if T < 2 * _MIN_COMPLETE:
+        return past, future
+    t = np.arange(-n, horizon)
+    window = t[n - T : n]
+    size = np.max(np.abs(Y), axis=1)
+    for base in np.unique(P).tolist():
+        rows = np.flatnonzero(base == P)
+        X = _detrend(Y[rows, n - T :])
+        known = [base, *(c for c in calendar if c > base and c % base == 0)] if base > 1 else []
+        for p in known:
+            if T // p >= _MIN_COMPLETE:
+                X = X - _cycle(X, p, window)
+        while len(rows):
+            found, M = _spectral_period(X, known)
+            # What is left of an exactly periodic series is rounding noise.
+            found[np.std(X, axis=1) <= 1e-9 * size[rows]] = 0
+            hit = np.zeros(len(rows), dtype=bool)
+            for p in np.unique(found[found > 0]).tolist():
+                r = np.flatnonzero(found == p)
+                r = r[_shape_gain(X[r], p) > 2.0 * np.log(M) / (T // p * p)]
+                c = _cycle(X[r], p, t)
+                c -= np.mean(c[:, n - T // p * p : n], axis=1, keepdims=True)
+                past[rows[r]] += c[:, :n]
+                future[rows[r]] += c[:, n:]
+                X[r] -= c[:, n - T : n]
+                hit[r] = True
+            rows, X = rows[hit], X[hit]
+    return past, future
