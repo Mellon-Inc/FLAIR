@@ -17,6 +17,7 @@ The pipeline is written once, for a stack of series (see `_stack`);
     2. ``_prepare``                   — NaN interpolation, support of the forecast,
        ``_select_period``               MDL period selection on the unshifted series,
                                          calendar periods and the periodogram peak
+       ``_foreign_cycles``            — cycles that do not fit into that period, taken out
     3. ``_fit``, for series that share the period and the number of cycles:
        ``_rank1_shift``               — location shift where Level × Shape fits best
        ``_optshrink_factor``          — shrinkage of the Level
@@ -56,7 +57,7 @@ from ._constants import (
 )
 from ._frequency import _get_period, _get_periods
 from ._level import _bc, _bc_inv, _bc_lambda, _optshrink_factor, _ridge_sa
-from ._period import _period_candidates, _select_period
+from ._period import _foreign_cycles, _period_candidates, _select_period
 from ._shape import _compute_cross_periods, _compute_shape2, _estimate_shape
 from ._stack import _BLOCK_ELEMS, Float, Index, Mask, _blocks, _mv, _rank1_residual
 
@@ -214,9 +215,10 @@ class _Prep(NamedTuple):
     y_floor: Float  # plausible support of the forecast: [y_floor, clip_hi]
     clip_hi: Float
     is_int: Mask  # integer-valued observations (count data)
+    cyc: Float  # forecast of the cycles taken out of ``Y``, (series, horizon)
 
 
-def _prepare(Y: Float, horizon: int, candidates: list[int]) -> _Prep:
+def _prepare(Y: Float, horizon: int, candidates: list[int], exog: Mask) -> _Prep:
     """NaN interpolation, the support of the forecast, and MDL period selection.
 
     The support is, above, the recent-window maximum plus the recent
@@ -233,7 +235,11 @@ def _prepare(Y: Float, horizon: int, candidates: list[int]) -> _Prep:
     bounds.
 
     The period is selected on the unshifted series (the location shift
-    must not decide the period).
+    must not decide the period).  Cycles that do not fit into it are then
+    taken out of the series (`_foreign_cycles`) and added back to the
+    forecast, so the later steps never see them.  Series with exogenous
+    variables (``exog``) keep theirs: a cycle there may be the effect of a
+    variable, and only the Level equation knows its future.
     """
     n = Y.shape[1]
     rec = slice(n - min(max(horizon * 2, _PHASE_NOISE_K), n), n)
@@ -259,7 +265,17 @@ def _prepare(Y: Float, horizon: int, candidates: list[int]) -> _Prep:
     unobserved = y_hi == -np.inf
     if unobserved.any():
         y_floor[unobserved], clip_hi[unobserved] = -np.inf, np.inf
-    return _Prep(Y, _select_period(Y, candidates), _spread(Y), y_min, y_floor, clip_hi, is_int)
+    P = _select_period(Y, candidates)
+    cyc = np.zeros((len(Y), horizon))
+    r = np.flatnonzero(~exog)
+    if len(r):
+        past, cyc[r] = _foreign_cycles(Y[r], P[r], candidates, horizon)
+        hit = past.any(axis=1)
+        r = r[hit]
+        Y = Y.copy()
+        Y[r] -= past[hit]
+        y_min[r] = np.min(Y[r], axis=1)
+    return _Prep(Y, P, _spread(Y), y_min, y_floor, clip_hi, is_int, cyc)
 
 
 # ── Location shift ─────────────────────────────────────────────────────
@@ -488,7 +504,22 @@ def _fit(
     d_avg = np.empty((B, rank))
     for sl in _blocks(B, n_train * _N_ALPHAS):
         beta[sl], loo[sl], Vt[sl], s[sl], d_avg[sl] = _ridge_sa(X[sl], y_t[sl])
+    used = np.ones((B, nf - 1), dtype=bool)
     if is_diff:
+        # ``δ, γ ≥ 0``: a lag that comes out negative is dropped and the Ridge
+        # solved again.  Setting its coefficient to zero alone would leave
+        # the others at values fitted next to it: a Level that oscillates out
+        # of step with the season lag has ``γ ≪ 0`` and a ``δ`` far too large.
+        for _ in range(nf - 1):
+            bad = used & (beta[:, 1:nf] < 0.0)
+            r = np.flatnonzero(bad.any(axis=1))
+            if len(r) == 0:
+                break
+            used &= ~bad
+            X[r, :, 1:nf] *= used[r, None, :]
+            for sl in _blocks(len(r), n_train * _N_ALPHAS):
+                q = r[sl]
+                beta[q], loo[q], Vt[q], s[q], d_avg[q] = _ridge_sa(X[q], y_t[q])
         # Keep ``δ, γ ≥ 0`` and ``δ/2 + γ ≤ 1``.  The weights of the two lags,
         # ``1 − δ − γ`` and ``γ``, then have absolute values that sum to at
         # most one, so the recursion cannot explode.  A Level that alternates
@@ -520,6 +551,7 @@ def _fit(
         x_j[:, 1] = -Lp[:, ti - 1] if is_diff else Lp[:, ti - 1]
         if max_cp >= 2:
             x_j[:, 2] = Lp[:, ti - max_cp] - (Lp[:, ti - 1] if is_diff else 0.0)
+        x_j[:, 1:nf] *= used
         u = _mv(proj, x_j)
         h_test[:, jj] = np.sum(u**2 * d_avg, axis=1)
     h_test = np.clip(h_test, 0.0, 10.0)
@@ -598,12 +630,13 @@ def _sample(
     horizon: int,
     n_samples: int,
     rs: np.random.RandomState,
+    cyc: Float,
 ) -> Float:
     """Sample paths of the given rows of a fit, ``(series, n_samples, horizon)``.
 
     Level paths by recursion on the Ridge, inverse Box-Cox, Shape₂, then
-    ``Level × Shape × (1 + phase noise)`` minus the location shift, clipped
-    to the plausible support.
+    ``Level × Shape × (1 + phase noise)`` minus the location shift, plus the
+    cycles taken out of the series (``cyc``), clipped to the plausible support.
     """
     P, m, max_cp = fit.P, fit.m, fit.max_cp
     beta, h_test, L_hist = (
@@ -668,6 +701,8 @@ def _sample(
         pn = pn * (1.0 / np.sqrt(1.0 + h_test[:, step]))[:, None, :]
         shape = fit.S[rows][:, phase][:, None, :]
         samples = L_hat[:, :, step] * shape * (1 + pn) - k[:, None, None]
+
+    samples += cyc[:, None, :]
 
     # Clip to the plausible support (see ``_prepare``).  The upper bound
     # prevents unbounded extrapolation from Box-Cox inverse overflow.
@@ -808,8 +843,9 @@ def forecast_many(
         candidates = _period_candidates(n, period, cal)
         for bl in _blocks(len(members), n, _BLOCK_ELEMS * 4):
             sub = np.array(members[bl], dtype=np.intp)
-            prep = _prepare(np.stack([arrs[i] for i in sub.tolist()]), horizon, candidates)
             kx = n_exog[sub]
+            stack = np.stack([arrs[i] for i in sub.tolist()])
+            prep = _prepare(stack, horizon, candidates, kx > 0)
             for P, k in sorted(set(zip(prep.P.tolist(), kx.tolist()))):
                 rows = np.flatnonzero((prep.P == P) & (kx == k))
                 # A period found next to calendar candidates keeps only the
@@ -841,7 +877,7 @@ def forecast_many(
     for (P, secondary, nc, k), parts in groups.items():
         if len(parts) > 1:
             parts = [tuple(np.concatenate(c) for c in zip(*parts))]
-        idx, tail, scale, y_min, y_floor, clip_hi, is_int = parts[0]
+        idx, tail, scale, y_min, y_floor, clip_hi, is_int, cyc = parts[0]
         m = int(np.ceil(horizon / P))
         for fl in _blocks(len(idx), nc * P * (1 + k), _BLOCK_ELEMS * 2):
             ids = idx[fl].tolist()
@@ -850,12 +886,12 @@ def forecast_many(
                 XH = np.stack([x_hist[i][-(nc * P) :] for i in ids])  # type: ignore[index]
                 XF = np.stack([x_future[i] for i in ids])  # type: ignore[misc]
             fit = _fit(P, secondary, period, tail[fl], scale[fl], y_min[fl], horizon, XH, XF)
-            lo, hi, snap = y_floor[fl], clip_hi[fl], is_int[fl]
+            lo, hi, snap, cy = y_floor[fl], clip_hi[fl], is_int[fl], cyc[fl]
             for sl in _blocks(len(ids), n_samples * max(horizon, m)):
                 sids = ids[sl]
                 sseeds = [seed_list[i] for i in sids]
                 samples = _sample(
-                    fit, sl, lo[sl], hi[sl], snap[sl], sseeds, horizon, n_samples, rs
+                    fit, sl, lo[sl], hi[sl], snap[sl], sseeds, horizon, n_samples, rs, cy[sl]
                 )
                 for b, i in enumerate(sids):
                     out[i] = samples[b]

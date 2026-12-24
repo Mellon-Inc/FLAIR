@@ -42,7 +42,15 @@ def _new_level():
 
     def fit(X, y):
         # No regressor in time: column 1 is left out of the fit.
-        theta, loo, w, Vt, s, d = ridge(np.delete(X, 1, axis=1), y)
+        X = np.delete(X, 1, axis=1)
+        theta, loo, w, Vt, s, d = ridge(X, y)
+        # A lag that comes out negative leaves the equation, and the rest is solved again.
+        kept = [1, 2][: 1 + lags["season"]] if lags["diff"] else []
+        while any(theta[j] < 0 for j in kept):
+            X = X.copy()
+            X[:, [j for j in kept if theta[j] < 0]] = 0.0
+            kept = [j for j in kept if theta[j] >= 0]
+            theta, loo, w, Vt, s, d = ridge(X, y)
         theta, Vt = np.insert(theta, 1, 0.0), np.insert(Vt, 1, 0.0, axis=1)
         if lags["diff"]:
             theta[2] = min(max(theta[2], 0.0), 2.0)

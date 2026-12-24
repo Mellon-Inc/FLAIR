@@ -120,7 +120,7 @@ The series above is from M4 Hourly. Folded by 24 hours its pattern drifts from o
 2. **Charge for the search**: the candidate competes with the calendar periods and P=1 under the same BIC, plus `2 log(M) / T` for having been picked among M frequencies
 3. **Ask the Shape to pay**: a short period can score well only because its Level follows the series closely. So the repeating pattern alone, on the detrended series, has to be worth its cost
 
-There is no threshold to tune. When a calendar period or P=1 is selected, the forecast is the same as without the search.
+There is no threshold to tune. One period is folded, and the Level carries the calendar periods it divides. A cycle that is neither, such as 60 hours on top of a daily pattern, fits into no fold. The same search and the same test therefore run again on what the fold leaves. The cycles they accept are subtracted from the series and added back to the forecast. On simulated hourly series (8 weeks, a daily cycle plus a 60-hour one, noise of standard deviation 1) this takes the MAE from 10.4 to 0.9, where the noise alone gives 0.8. Series with exogenous variables skip this step, because a cycle there may be the effect of a variable.
 
 Most benchmark series follow the calendar, so the search rarely changes a forecast. On GIFT-Eval it changes the period in 215 of 371,330 windows, and relMASE goes from 0.8298 to 0.8295. The gain is on the series that do have such a cycle:
 
@@ -328,8 +328,8 @@ FLAIR applies the **Minimum Description Length** principle at every scale:
 - **Intermittent demand**: series with >30% zeros are poorly served by the multiplicative structure. Croston-type methods are better suited
 - **Coarse exogenous resolution**: `X_hist` / `X_future` are aggregated to the per-period (Level) timescale via period mean. Intra-period variation in covariates (e.g. hourly weather within a daily period) is dropped by design
 - **Short series**: with fewer than 7 complete periods (four more for each exogenous column) the series is not folded, and the Ridge runs on the raw series (P=1). The leverage of so few periods would make the intervals unreliable
-- **Period search**: one period per series is searched for, in whole steps, so a cycle of 23.5 steps is not represented exactly. It can also miss a cycle in these cases:
-  - Cycles that repeat fewer than 7 times in the history. They can be found, but the forecast does not use them (see Short series)
+- **Period search**: periods are searched for in whole steps, so a cycle of 23.5 steps is not represented exactly. It can also miss a cycle in these cases:
+  - Cycles that repeat fewer than 7 times in the history. As the folded period they are found but not used (see Short series). Next to a folded period, 3 repeats are enough
   - Cycles close to a calendar period. In the M4 Hourly series above, telling 23 hours from 24 took 12 days of data
   - Multiples of a calendar period, such as 14 days in daily data, which are not searched for
   - Patterns whose strongest peak is a harmonic

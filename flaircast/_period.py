@@ -18,6 +18,11 @@ strongest peak of the periodogram, for cycles such as those of a machine.
 A calendar period is given by the frequency, but this one was searched for
 in the data, so it is accepted only if its Shape alone pays for itself,
 including the cost of naming one of the ``M`` searched frequencies.
+
+One period is folded, and the Level carries the calendar periods it divides.
+A cycle that is neither (60 hours next to a day) fits nowhere, so `_foreign_cycles` runs the
+same search and the same test on what the fold leaves and takes such cycles
+out of the series.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ from __future__ import annotations
 import numpy as np
 
 from ._constants import _EPS_LOG, _GRAM_MIN_REL, _MAX_COMPLETE, _MIN_COMPLETE
-from ._stack import Float, Index, _rank1_residual
+from ._stack import Float, Index, _mv, _rank1_residual
 
 
 def _period_candidates(n: int, period: int, cal: list[int]) -> list[int]:
@@ -214,3 +219,78 @@ def _select_period(Y: Float, candidates: list[int]) -> Index:
         better &= _shape_gain(_detrend(Ysel[rows]), p) > search
         best_P[rows[better]] = p
     return best_P
+
+
+def _cycle(X: Float, p: int, t: Index) -> Float:
+    """Mean of each phase of ``p`` over the complete cycles at the end of ``X``.
+
+    Evaluated at the times ``t``, counted from the end of ``X`` (the first
+    step ahead is 0, the last observation -1).
+    """
+    B, n = X.shape
+    nc = n // p
+    return np.mean(X[:, n - nc * p :].reshape(B, nc, p), axis=1)[:, t % p]  # type: ignore[no-any-return]
+
+
+def _swell(X: Float, c: Float) -> Float:
+    """Least-squares fit of the cycle ``c`` with an amplitude linear in time, ``(a + b t) c``."""
+    t = np.linspace(-1.0, 1.0, X.shape[1])
+    G = np.stack([c, t * c], axis=2)
+    gram = np.matmul(G.transpose(0, 2, 1), G)
+    coef = np.matmul(
+        np.linalg.pinv(gram, hermitian=True), _mv(G.transpose(0, 2, 1), X)[:, :, None]
+    )
+    return np.matmul(G, coef)[:, :, 0]  # type: ignore[no-any-return]
+
+
+def _foreign_cycles(Y: Float, P: Index, calendar: list[int], horizon: int) -> tuple[Float, Float]:
+    """Cycles that fit neither the period of a row nor the calendar.
+
+    The phase means of ``P``, and those of the calendar periods it divides if
+    they are worth their cost, are taken out of the detrended row, with an
+    amplitude that may grow or shrink in time (`_swell`).  Otherwise a season
+    that grows would leave two peaks next to its own.  If the periodogram of what is left has
+    a peak (`_spectral_period`) and the Shape of that period is worth its cost
+    and the search (`_shape_gain`), its phase means are a cycle of their own.
+    They are taken out too, and the search repeats until nothing is accepted.
+    Divisors and multiples of ``P`` and of the calendar periods are not
+    searched for.
+
+    Returns the sum of these cycles over the history ``(series, n)`` and over
+    the horizon ``(series, horizon)``; both are zero for most series.
+    """
+    B, n = Y.shape
+    past, future = np.zeros((B, n)), np.zeros((B, horizon))
+    T = min(n, _MAX_COMPLETE * min(calendar)) if calendar else n
+    if T < 2 * _MIN_COMPLETE:
+        return past, future
+    t = np.arange(-n, horizon)
+    window = t[n - T : n]
+    size = np.max(np.abs(Y), axis=1)
+    for base in np.unique(P).tolist():
+        rows = np.flatnonzero(base == P)
+        X = _detrend(Y[rows, n - T :])
+        known = sorted({base, *calendar} - {1}) if base == 1 or base in calendar else [base]
+        for p in known if base > 1 else []:
+            if p % base == 0 and T // p >= _MIN_COMPLETE:
+                # A longer season has to be worth its cost: averaged over a few
+                # turns it would take a share of every other cycle with it.
+                keep = (p == base) | (_shape_gain(X, p) > 0.0)
+                c = _cycle(X, p, window)
+                X = X - keep[:, None] * _swell(X, c)
+        while len(rows):
+            found, M = _spectral_period(X, known)
+            # What is left of an exactly periodic series is rounding noise.
+            found[np.std(X, axis=1) <= 1e-9 * size[rows]] = 0
+            hit = np.zeros(len(rows), dtype=bool)
+            for p in np.unique(found[found > 0]).tolist():
+                r = np.flatnonzero(found == p)
+                r = r[_shape_gain(X[r], p) > 2.0 * np.log(M) / (T // p * p)]
+                c = _cycle(X[r], p, t)
+                c -= np.mean(c[:, n - T // p * p : n], axis=1, keepdims=True)
+                past[rows[r]] += c[:, :n]
+                future[rows[r]] += c[:, n:]
+                X[r] -= c[:, n - T : n]
+                hit[r] = True
+            rows, X = rows[hit], X[hit]
+    return past, future
