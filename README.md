@@ -328,7 +328,7 @@ FLAIR applies the **Minimum Description Length** principle at every scale:
 - **Intermittent demand**: series with >30% zeros are poorly served by the multiplicative structure. Croston-type methods are better suited
 - **Coarse exogenous resolution**: `X_hist` / `X_future` are aggregated to the per-period (Level) timescale via period mean. Intra-period variation in covariates (e.g. hourly weather within a daily period) is dropped by design
 - **Short series**: with fewer than 7 complete periods (four more for each exogenous column) the series is not folded, and the Ridge runs on the raw series (P=1). The leverage of so few periods would make the intervals unreliable
-- **Period search**: one period per series is searched for, in whole steps, so a cycle of 23.5 steps is not represented exactly. It can also miss a cycle in these cases:
+- **Period search**: periods are searched for in whole steps, so a cycle of 23.5 steps is not represented exactly. It can also miss a cycle in these cases:
   - Cycles that repeat fewer than 7 times in the history. They can be found, but the forecast does not use them (see Short series)
   - Cycles close to a calendar period. In the M4 Hourly series above, telling 23 hours from 24 took 12 days of data
   - Multiples of a calendar period, such as 14 days in daily data, which are not searched for
